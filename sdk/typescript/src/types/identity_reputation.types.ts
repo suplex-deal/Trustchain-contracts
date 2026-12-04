@@ -86,4 +86,37 @@ export interface AwardReputationParams {
   points: number;
 }
 
+/**
+ * Payload emitted when a driver's reputation is increased via a delivery.
+ *
+ * `points` is the requested/configured award, while `appliedDelta` is the
+ * actual score change applied on-chain (which may be smaller than `points`
+ * when the score reaches `MAX_REPUTATION`). `newScore` is the resulting
+ * stored score after the update, and `oldScore` is the score before it.
+ */
+export interface ReputationIncreasedEvent {
+  driver: string;
+  deliveryId: bigint;
+  points: number;
+  appliedDelta: number;
+  oldScore: number;
+  newScore: number;
+}
+
+/**
+ * Payload emitted when reputation is awarded directly (e.g. by an
+ * authorized contract or admin).
+ *
+ * `points` is the requested award, `appliedDelta` is the actual score change
+ * applied on-chain (capped at `MAX_REPUTATION`), and `newScore` is the
+ * resulting stored score. `oldScore` is the score before the update.
+ */
+export interface ReputationAwardedEvent {
+  driver: string;
+  points: number;
+  appliedDelta: number;
+  oldScore: number;
+  newScore: number;
+}
+
 export { DriverProfile, DriverTier, ReputationConfig, UserProfile };

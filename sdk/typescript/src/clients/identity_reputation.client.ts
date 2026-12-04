@@ -4,6 +4,7 @@
 
 import { ContractInvokeOptions, DriverProfile, DriverStatus, DriverTier, ReputationConfig, UserProfile } from '../types/common.types';
 import * as IdentityReputationTypes from '../types/identity_reputation.types';
+import { ReputationAwardedEvent, ReputationIncreasedEvent } from '../types/identity_reputation.types';
 import { ContractInvoker, ScVal, address, bool, map, u32, u64 } from './invoker';
 
 export class IdentityReputationClient {
@@ -76,6 +77,11 @@ export class IdentityReputationClient {
     return String(await this.invoker.call('get_dispute_contract', [], options));
   }
 
+  /**
+   * Whether `contractAddr` holds a reputation-update grant. Read-only: it does
+   * not renew the grant. Grants are renewed by `setAuthorizedContract` and by
+   * every authorized reputation update/suspension the peer performs.
+   */
   async isAuthorizedContract(contractAddr: string, options?: ContractInvokeOptions): Promise<boolean> {
     return Boolean(await this.invoker.call('is_authorized_contract', [address(contractAddr)], options));
   }
@@ -98,6 +104,17 @@ export class IdentityReputationClient {
 
   async hasUserProfile(user: string, options?: ContractInvokeOptions): Promise<boolean> {
     return Boolean(await this.invoker.call('has_user_profile', [address(user)], options));
+  }
+
+  /**
+   * Extend the TTL of an existing driver profile so it is not archived while
+   * the driver is inactive. Permissionless and content-preserving. If the
+   * profile is already archived, the transaction's simulation adds the
+   * restore; the profile's history is kept. Rejects with `ProviderNotFound`
+   * when the driver never registered.
+   */
+  async extendDriverProfileTtl(driver: string, options?: ContractInvokeOptions): Promise<DriverProfile> {
+    return decodeDriverProfile(await this.invoker.call('extend_driver_profile_ttl', [address(driver)], options));
   }
 
   async getDriverProfile(driver: string, options?: ContractInvokeOptions): Promise<DriverProfile> {
@@ -190,4 +207,47 @@ function decodeDriverStatus(value: unknown): DriverStatus {
   return status === DriverStatus.Suspended
     ? DriverStatus.Suspended
     : DriverStatus.Active;
+}
+
+/**
+ * Decodes the data emitted by `increase_reputation`.
+ *
+ * Consumers must use `appliedDelta` (the actual before/after score difference)
+ * rather than `requestedPoints` when reconstructing on-chain reputation, since
+ * the score is capped at MAX_REPUTATION.
+ */
+export function decodeReputationIncreasedEvent(value: unknown): ReputationIncreasedEvent {
+  const event = value as Record<string, unknown>;
+  const requestedPoints = Number(event.requested_points ?? event.points ?? 0);
+  const oldScore = Number(event.old_score ?? 0);
+  const newScore = Number(event.new_score ?? oldScore);
+  return {
+    driver: String(event.driver),
+    deliveryId: Number(event.delivery_id ?? 0),
+    requestedPoints,
+    appliedDelta: Number(event.applied_delta ?? newScore - oldScore),
+    oldScore,
+    newScore,
+  };
+}
+
+/**
+ * Decodes the data emitted by `award_reputation`.
+ *
+ * Consumers must use `appliedDelta` (the actual before/after score difference)
+ * rather than `requestedPoints` when reconstructing on-chain reputation, since
+ * the score is capped at MAX_REPUTATION.
+ */
+export function decodeReputationAwardedEvent(value: unknown): ReputationAwardedEvent {
+  const event = value as Record<string, unknown>;
+  const requestedPoints = Number(event.requested_points ?? event.points ?? 0);
+  const oldScore = Number(event.old_score ?? 0);
+  const newScore = Number(event.new_score ?? oldScore);
+  return {
+    driver: String(event.driver),
+    requestedPoints,
+    appliedDelta: Number(event.applied_delta ?? newScore - oldScore),
+    oldScore,
+    newScore,
+  };
 }
