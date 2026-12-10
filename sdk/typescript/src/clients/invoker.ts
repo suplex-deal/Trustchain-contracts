@@ -1,7 +1,6 @@
 import {
   Address,
   Contract,
-  Keypair,
   Operation,
   SorobanDataBuilder,
   nativeToScVal,

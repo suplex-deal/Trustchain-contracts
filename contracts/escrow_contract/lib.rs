@@ -409,22 +409,6 @@ fn get_dispute_time_limit(env: &Env) -> Option<u64> {
     }
 }
 
-/// Effective number of seconds an escrow must sit in `Holdback` before
-/// `release_expired_holdback` may settle it permissionlessly (Issue #112).
-///
-/// This is `max(holdback_window, dispute_time_limit)` so the advertised
-/// dispute deadline can never outlast irreversibly releasable funds. When no
-/// dispute contract is configured (or the query fails) the holdback window
-/// alone governs.
-fn get_effective_holdback_window(env: &Env) -> u64 {
-    let holdback_window = get_holdback_window(env);
-    match get_dispute_time_limit(env) {
-        Some(dispute_limit) => holdback_window.max(dispute_limit),
-        None => holdback_window,
-    }
-}
-=======
-
 /// Return the configured delivery contract address, if any.
 /// Used by `create_escrow` / `create_escrows_batch` to verify that a delivery
 /// record exists and matches the supplied parties (Issue #295).

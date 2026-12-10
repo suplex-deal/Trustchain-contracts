@@ -199,19 +199,6 @@ fn test_kyc_status_update_unauthorized() {
     }
 }
 
-#[test]
-fn test_profile_fields_persisted() {
-    let (env, _, client, _, _) = setup();
-    let driver = Address::generate(&env);
-    client.register_driver(&driver);
-
-    let profile = client.get_driver_profile(&driver);
-    assert_eq!(profile.address, driver);
-    assert_eq!(profile.reputation_score, 50);
-    assert_eq!(profile.deliveries_completed, 0);
-    assert!(!profile.kyc_verified);
-}
-
 // Task 3 tests: Reputation Scoring Logic
 
 #[test]

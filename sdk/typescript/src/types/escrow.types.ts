@@ -2,8 +2,6 @@
  * Type definitions for escrow contract functions
  */
 
-import { EscrowStatus, ProtocolConfig, EscrowRecord } from './common.types';
-
 /**
  * Contract-specific error codes raised by `escrow_contract::EscrowError`.
  * Shared failures use the `ErrorCodes` map in `common.types.ts`.

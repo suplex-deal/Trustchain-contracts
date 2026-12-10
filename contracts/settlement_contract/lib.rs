@@ -22,7 +22,6 @@ pub enum DataKey {
     /// Per-driver preferred payout asset recorded via
     /// `set_driver_preference` (Issue #459).
     DriverPreference(Address),
-    SwapRouter,
 }
 
 #[contracterror]
