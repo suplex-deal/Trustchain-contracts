@@ -72,6 +72,9 @@ Shared failures such as `InvalidState`, `DeliveryNotFound`, `InsufficientFunds`,
 | 7 | `InvalidIndexKind` | `get_deliveries_page` was called with an unknown index kind. |
 | 8 | `EscrowPartyMismatch` | `confirm_delivery` found the escrow bound to a different driver, sender, or recipient than the delivery. |
 | 9 | `IdentityNotConfigured` | `assign_driver` ran with no identity contract configured and no-identity mode not enabled (or `require_kyc` set). |
+| 10 | `TransitAlreadyStarted` | `cancel_delivery` was called after the delivery had already entered `InTransit`. |
+| 11 | `EscrowDriverMismatch` | `assign_driver` found a pre-funded escrow bound to a different driver than the one being assigned. |
+| 12 | `EscrowMismatch` | `mark_in_transit` found the escrow binding does not match the delivery being transitioned. |
 
 Shared failures such as `InvalidState`, `Unauthorized`, `DeliveryNotFound`, and
 `NotInitialized` use `TrustchainError`.
@@ -109,15 +112,6 @@ Shared failures such as `AlreadyInitialized`, `NotInitialized`, `Unauthorized`, 
 | 5 | `InsufficientSwapBalance` | Settlement does not hold the requested input amount. |
 | 6 | `SwapInputNotConsumed` | Router did not consume the exact approved input amount. |
 | 7 | `InvalidSwapDeadline` | Swap deadline is expired or exceeds the 300-second window. |
-| 8 | `InvalidPreferenceToken` | `set_driver_preference` target is not a deployed token contract. |
+| 8 | `InvalidPreferen
 
-## Contracts with no local error enum
-
-`dispute_resolution_contract` and `identity_reputation_contract` raise `TrustchainError`
-exclusively — look up any error code they return in the shared table above.
-
-## Interpreting a raw error
-
-Given `Error(Contract, #N)`, identify which contract's invocation raised it. Resolve
-contract-specific errors against that contract's table; shared `TrustchainError` errors use
-the same code mapping in every contract.
+/* … truncated 531 chars — edit only what you need near the top … */
