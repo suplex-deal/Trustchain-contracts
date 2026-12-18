@@ -63,6 +63,12 @@ export interface SetDisputeReputationPenaltyParams {
  */
 export const MAX_DISPUTE_REPUTATION_ADJUSTMENT = 50;
 
+/**
+ * Maximum number of dispute IDs returned per call to `get_disputes_page`
+ * in `dispute_resolution_contract/lib.rs` (`limit.min(100)`).
+ */
+export const MAX_DISPUTES_PAGE_SIZE = 100;
+
 export interface SetDisputeReputationRewardParams {
   caller: string;
   reward: number;

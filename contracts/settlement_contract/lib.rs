@@ -22,6 +22,21 @@ pub enum DataKey {
     /// Per-driver preferred payout asset recorded via
     /// `set_driver_preference` (Issue #459).
     DriverPreference(Address),
+    /// Receipt of a completed settlement swap, keyed by `(escrow, delivery_id)`.
+    SwapReceipt(Address, u64),
+}
+
+/// Receipt recorded for a completed settlement swap.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SwapReceipt {
+    pub driver: Address,
+    pub recipient: Address,
+    pub from_token: Address,
+    pub to_token: Address,
+    pub amount_in: i128,
+    pub amount_out: i128,
+    pub settled_at: u64,
 }
 
 #[contracterror]

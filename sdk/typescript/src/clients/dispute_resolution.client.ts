@@ -233,7 +233,26 @@ export class DisputeResolutionClient {
     return Boolean(await this.invoker.call('has_dispute', [u64(deliveryId)], options));
   }
 
+  /**
+   * Read one page of dispute delivery IDs from the append-only dispute index.
+   *
+   * `page` must be a non-negative integer and `pageSize` must be an integer in
+   * `1..=MAX_DISPUTES_PAGE_SIZE` (100), matching the contract's `limit.min(100)`
+   * cap so callers never advance `offset` faster than the contract returns IDs.
+   */
   async getDisputesPage(page: number, pageSize: number, options?: ContractInvokeOptions): Promise<bigint[]> {
+    if (!Number.isInteger(page) || page < 0) {
+      throw new RangeError(`Dispute page must be a non-negative integer, received ${page}`);
+    }
+    if (
+      !Number.isInteger(pageSize) ||
+      pageSize < 1 ||
+      pageSize > DisputeResolutionTypes.MAX_DISPUTES_PAGE_SIZE
+    ) {
+      throw new RangeError(
+        `Dispute pageSize must be an integer in 1..=${DisputeResolutionTypes.MAX_DISPUTES_PAGE_SIZE}, received ${pageSize}`
+      );
+    }
     const offset = page * pageSize;
     const result = await this.invoker.call('get_disputes_page', [u32(offset), u32(pageSize)], options);
     return (result as unknown[]).map((deliveryId) => BigInt(String(deliveryId)));

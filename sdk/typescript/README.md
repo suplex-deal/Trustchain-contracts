@@ -510,7 +510,9 @@ contract rejects it with `InvalidState`.
 
 ##### `getDisputesPage(page: number, pageSize: number): Promise<bigint[]>`
 Read one page of the append-only dispute index (delivery IDs, ordered by raise
-time). The contract caps a page at 100 entries.
+time). `page` must be a non-negative integer and `pageSize` must be an integer in
+`1..=100` (`MAX_DISPUTES_PAGE_SIZE`); out-of-range values are rejected before RPC
+so consecutive pages never skip IDs.
 
 ##### `getDisputeCount(): Promise<number>`
 Total number of disputes ever recorded. This is the exact length of the index

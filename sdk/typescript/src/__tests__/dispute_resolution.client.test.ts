@@ -20,6 +20,7 @@ jest.mock('../clients/invoker', () => ({
 }));
 
 import { DisputeResolutionClient } from '../clients/dispute_resolution.client';
+import { MAX_DISPUTES_PAGE_SIZE } from '../types/dispute_resolution.types';
 
 describe('DisputeResolutionClient evidence hash decoding', () => {
   const EVIDENCE_HASH_HEX =
@@ -125,5 +126,40 @@ describe('DisputeResolutionClient evidence hash decoding', () => {
       { kind: 'u32', value: 10 },
       { kind: 'u32', value: 5 },
     ], undefined);
+  });
+
+  test.each([0, -1, 1.5, MAX_DISPUTES_PAGE_SIZE + 1, 150])(
+    'getDisputesPage rejects out-of-range pageSize %p before RPC',
+    async (pageSize) => {
+      await expect(client.getDisputesPage(0, pageSize)).rejects.toThrow(RangeError);
+      expect(callMock).not.toHaveBeenCalled();
+    }
+  );
+
+  test.each([-1, 0.5])(
+    'getDisputesPage rejects invalid page %p before RPC',
+    async (page) => {
+      await expect(client.getDisputesPage(page, 10)).rejects.toThrow(RangeError);
+      expect(callMock).not.toHaveBeenCalled();
+    }
+  );
+
+  test('getDisputesPage covers all IDs across consecutive max-size pages without gaps', async () => {
+    const index = Array.from({ length: 250 }, (_, i) => BigInt(i + 1));
+    callMock.mockImplementation(async (fn: string, args: Array<{ value: number }>) => {
+      if (fn === 'get_disputes_page') {
+        const [offset, limit] = args.map((arg) => arg.value);
+        const cap = Math.min(limit, MAX_DISPUTES_PAGE_SIZE);
+        return index.slice(offset, offset + cap);
+      }
+      throw new Error(`unexpected call ${fn}`);
+    });
+
+    const seen: bigint[] = [];
+    for (let page = 0; page * MAX_DISPUTES_PAGE_SIZE < index.length; page += 1) {
+      seen.push(...(await client.getDisputesPage(page, MAX_DISPUTES_PAGE_SIZE)));
+    }
+
+    expect(seen).toEqual(index);
   });
 });
