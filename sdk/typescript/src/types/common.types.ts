@@ -19,6 +19,7 @@ export enum DeliveryStatus {
   InTransit = 'InTransit',
   Delivered = 'Delivered',
   Disputed = 'Disputed',
+  Resolved = 'Resolved',
   Cancelled = 'Cancelled',
 }
 
