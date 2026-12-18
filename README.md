@@ -416,3 +416,6 @@ Built with ❤️ by the Trustchain Team | Powered by Stellar Soroban
 
 <!-- handsoff-issue-75 -->
 - #75: Avoid saturating dispute timestamps and peer timelocks
+
+<!-- handsoff-issue-238 -->
+- #238: Reject self-referential and duplicate peer addresses in delivery peer setters
