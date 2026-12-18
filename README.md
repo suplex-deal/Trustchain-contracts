@@ -425,3 +425,6 @@ Built with ❤️ by the Trustchain Team | Powered by Stellar Soroban
 
 <!-- handsoff-issue-240 -->
 - #240: Renew persistent delivery records on direct and combined state reads
+
+<!-- handsoff-issue-241 -->
+- #241: Export topic constants for every shared event symbol helper and pin them in tests
