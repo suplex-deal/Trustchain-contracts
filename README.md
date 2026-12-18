@@ -422,3 +422,6 @@ Built with ❤️ by the Trustchain Team | Powered by Stellar Soroban
 
 <!-- handsoff-issue-239 -->
 - #239: Allow pre-transit driver reassignment when an assigned driver cannot proceed
+
+<!-- handsoff-issue-240 -->
+- #240: Renew persistent delivery records on direct and combined state reads
