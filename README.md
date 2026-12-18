@@ -419,3 +419,6 @@ Built with ❤️ by the Trustchain Team | Powered by Stellar Soroban
 
 <!-- handsoff-issue-139 -->
 - #139: Restore the missing fleet owner acceptance entrypoint
+
+<!-- handsoff-issue-140 -->
+- #140: Encode delivery batches as a Soroban vector in the SDK
