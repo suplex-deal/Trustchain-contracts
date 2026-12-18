@@ -3145,3 +3145,204 @@ fn test_create_deliveries_batch_rejects_missing_counter_after_init() {
         _ => panic!("Expected TrustchainError::NotInitialized"),
     }
 }
+
+// ── Issue #242: validate_state_sync invariants ───────────────────────────────────
+
+#[test]
+fn test_validate_state_sync_rejects_delivery_id_mismatch() {
+    let env = Env::default();
+    let sender = Address::generate(&env);
+    let recipient = Address::generate(&env);
+    let driver = Address::generate(&env);
+
+    let delivery = DeliveryRecord {
+        delivery_id: DeliveryId::from(1u64),
+        sender: sender.clone(),
+        recipient: recipient.clone(),
+        driver: Some(driver.clone()),
+        metadata: get_test_metadata(&env, 1),
+        status: DeliveryStatus::Active,
+        created_at: 100,
+        delivered_at: None,
+    };
+    let mut escrow = shared_types::EscrowRecord {
+        delivery_id: 2u64,
+        sender,
+        recipient,
+        driver,
+        token: Address::generate(&env),
+        amount: 1000,
+        status: shared_types::EscrowStatus::Locked,
+        created_at: 100,
+        expires_at: None,
+        disputed_by: None,
+        disputed_at: None,
+        holdback_started_at: None,
+        holdback_deadline: None,
+        fleet_id: None,
+        locked_fee_bps: 0,
+    };
+
+    assert!(!DeliveryContract::validate_state_sync(&delivery, &escrow));
+    escrow.delivery_id = 1u64;
+    assert!(DeliveryContract::validate_state_sync(&delivery, &escrow));
+}
+
+#[test]
+fn test_validate_state_sync_requires_driver_for_post_assignment_states() {
+    let env = Env::default();
+    let sender = Address::generate(&env);
+    let recipient = Address::generate(&env);
+    let driver = Address::generate(&env);
+    let other_driver = Address::generate(&env);
+
+    let mut delivery = DeliveryRecord {
+        delivery_id: DeliveryId::from(7u64),
+        sender: sender.clone(),
+        recipient: recipient.clone(),
+        driver: None,
+        metadata: get_test_metadata(&env, 7),
+        status: DeliveryStatus::Pending,
+        created_at: 100,
+        delivered_at: None,
+    };
+    let mut escrow = shared_types::EscrowRecord {
+        delivery_id: 7u64,
+        sender,
+        recipient,
+        driver: driver.clone(),
+        token: Address::generate(&env),
+        amount: 1000,
+        status: shared_types::EscrowStatus::Locked,
+        created_at: 100,
+        expires_at: None,
+        disputed_by: None,
+        disputed_at: None,
+        holdback_started_at: None,
+        holdback_deadline: None,
+        fleet_id: None,
+        locked_fee_bps: 0,
+    };
+
+    // Pending with driver: None and Locked escrow is valid.
+    assert!(DeliveryContract::validate_state_sync(&delivery, &escrow));
+
+    // Active, InTransit, Delivered, and Resolved (Released/Split) require Some(matching driver).
+    delivery.status = DeliveryStatus::Active;
+    assert!(!DeliveryContract::validate_state_sync(&delivery, &escrow));
+
+    delivery.status = DeliveryStatus::InTransit;
+    assert!(!DeliveryContract::validate_state_sync(&delivery, &escrow));
+
+    delivery.status = DeliveryStatus::Delivered;
+    escrow.status = shared_types::EscrowStatus::Holdback;
+    assert!(!DeliveryContract::validate_state_sync(&delivery, &escrow));
+    escrow.status = shared_types::EscrowStatus::Released;
+    assert!(!DeliveryContract::validate_state_sync(&delivery, &escrow));
+
+    delivery.status = DeliveryStatus::Resolved;
+    escrow.status = shared_types::EscrowStatus::Released;
+    assert!(!DeliveryContract::validate_state_sync(&delivery, &escrow));
+    escrow.status = shared_types::EscrowStatus::Split;
+    assert!(!DeliveryContract::validate_state_sync(&delivery, &escrow));
+
+    // Pre-assignment-capable refund/pause states remain valid with driver: None.
+    escrow.status = shared_types::EscrowStatus::Refunded;
+    assert!(DeliveryContract::validate_state_sync(&delivery, &escrow));
+
+    delivery.status = DeliveryStatus::Cancelled;
+    assert!(DeliveryContract::validate_state_sync(&delivery, &escrow));
+
+    delivery.status = DeliveryStatus::Disputed;
+    escrow.status = shared_types::EscrowStatus::Paused;
+    assert!(DeliveryContract::validate_state_sync(&delivery, &escrow));
+
+    // Matching driver restores validity for post-assignment states; mismatched driver rejects.
+    delivery.driver = Some(driver);
+    delivery.status = DeliveryStatus::Active;
+    escrow.status = shared_types::EscrowStatus::Locked;
+    assert!(DeliveryContract::validate_state_sync(&delivery, &escrow));
+
+    delivery.status = DeliveryStatus::InTransit;
+    assert!(DeliveryContract::validate_state_sync(&delivery, &escrow));
+
+    delivery.status = DeliveryStatus::Delivered;
+    escrow.status = shared_types::EscrowStatus::Holdback;
+    assert!(DeliveryContract::validate_state_sync(&delivery, &escrow));
+
+    delivery.status = DeliveryStatus::Resolved;
+    escrow.status = shared_types::EscrowStatus::Split;
+    assert!(DeliveryContract::validate_state_sync(&delivery, &escrow));
+
+    delivery.driver = Some(other_driver);
+    assert!(!DeliveryContract::validate_state_sync(&delivery, &escrow));
+}
+
+// ── Issue #243: delivery counts & pagination past 100 ────────────────────────────
+
+#[test]
+fn test_delivery_counts_and_pagination_over_100() {
+    let env = Env::default();
+    env.cost_estimate().budget().reset_unlimited();
+    let (client, sender, driver, recipient, _, _) = setup_full(&env);
+
+    assert_eq!(client.get_delivery_count(), 0);
+    assert_eq!(client.get_owner_delivery_count(&sender, &0), 0);
+    assert_eq!(client.get_owner_delivery_count(&recipient, &1), 0);
+    assert_eq!(client.get_owner_delivery_count(&driver, &2), 0);
+
+    // 1 single + 60 batch + 50 batch = 111 deliveries.
+    let first_id = client.create_delivery(&sender, &recipient, &get_test_metadata(&env, 1));
+    assert_eq!(client.get_delivery_count(), 1);
+
+    let mut batch1 = soroban_sdk::Vec::new(&env);
+    for i in 2..=61u64 {
+        batch1.push_back(get_test_metadata(&env, i));
+    }
+    client.create_deliveries_batch(&sender, &recipient, &batch1);
+
+    let mut batch2 = soroban_sdk::Vec::new(&env);
+    for i in 62..=111u64 {
+        batch2.push_back(get_test_metadata(&env, i));
+    }
+    client.create_deliveries_batch(&sender, &recipient, &batch2);
+
+    assert_eq!(client.get_delivery_count(), 111);
+    assert_eq!(client.get_owner_delivery_count(&sender, &0), 111);
+    assert_eq!(client.get_owner_delivery_count(&recipient, &1), 111);
+    assert_eq!(client.get_owner_delivery_count(&driver, &2), 0);
+
+    client.assign_driver(&sender, &first_id, &driver);
+    assert_eq!(client.get_owner_delivery_count(&driver, &2), 1);
+
+    // Convenience helper is capped at 100; pagination using count retrieves all 111.
+    let capped = client.get_deliveries_by_sender(&sender);
+    assert_eq!(capped.len(), 100);
+
+    let total = client.get_owner_delivery_count(&sender, &0);
+    let mut collected = soroban_sdk::Vec::new(&env);
+    let mut offset = 0u32;
+    while offset < total {
+        let page = client.get_deliveries_page(&sender, &0, &offset, &100);
+        assert!(!page.is_empty());
+        for i in 0..page.len() {
+            collected.push_back(page.get(i).unwrap());
+        }
+        offset += page.len();
+    }
+    assert_eq!(collected.len(), 111);
+    assert_eq!(u64::from(collected.get(0).unwrap()), 1);
+    assert_eq!(u64::from(collected.get(110).unwrap()), 111);
+}
+
+#[test]
+fn test_get_owner_delivery_count_rejects_invalid_kind() {
+    let env = Env::default();
+    let (client, sender) = setup_bare(&env);
+
+    let result = client.try_get_owner_delivery_count(&sender, &3);
+    match result {
+        Err(Ok(err)) => assert_eq!(err, DeliveryError::InvalidIndexKind.into()),
+        _ => panic!("Expected DeliveryError::InvalidIndexKind"),
+    }
+}

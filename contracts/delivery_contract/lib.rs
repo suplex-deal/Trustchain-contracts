@@ -1553,7 +1553,10 @@ impl DeliveryContract {
     /// Validates that delivery and escrow states match expected protocol invariants.
     /// Returns true if states are synchronized, false if a mismatch is detected.
     fn validate_state_sync(delivery: &DeliveryRecord, escrow: &shared_types::EscrowRecord) -> bool {
-        if delivery.sender != escrow.sender || delivery.recipient != escrow.recipient {
+        if escrow.delivery_id != u64::from(delivery.delivery_id)
+            || delivery.sender != escrow.sender
+            || delivery.recipient != escrow.recipient
+        {
             return false;
         }
         if let Some(driver) = &delivery.driver {
@@ -1562,26 +1565,30 @@ impl DeliveryContract {
             }
         }
 
-        match (&delivery.status, &escrow.status) {
-            // Pending/Active: escrow should be Locked
-            (DeliveryStatus::Pending, shared_types::EscrowStatus::Locked) => true,
-            (DeliveryStatus::Active, shared_types::EscrowStatus::Locked) => true,
+        let has_matching_driver = delivery.driver.as_ref() == Some(&escrow.driver);
 
-            // InTransit: escrow should still be Locked
-            (DeliveryStatus::InTransit, shared_types::EscrowStatus::Locked) => true,
+        match (&delivery.status, &escrow.status) {
+            // Pending: escrow should be Locked (driver may still be None)
+            (DeliveryStatus::Pending, shared_types::EscrowStatus::Locked) => true,
+
+            // Active/InTransit: escrow should be Locked and driver must be assigned
+            (DeliveryStatus::Active, shared_types::EscrowStatus::Locked)
+            | (DeliveryStatus::InTransit, shared_types::EscrowStatus::Locked) => has_matching_driver,
 
             // Delivered: escrow can be in Holdback (post-confirmation, pre-release)
-            // or Released (after driver payout completes)
-            (DeliveryStatus::Delivered, shared_types::EscrowStatus::Holdback) => true,
-            (DeliveryStatus::Delivered, shared_types::EscrowStatus::Released) => true,
+            // or Released (after driver payout completes); driver must be assigned
+            (DeliveryStatus::Delivered, shared_types::EscrowStatus::Holdback)
+            | (DeliveryStatus::Delivered, shared_types::EscrowStatus::Released) => {
+                has_matching_driver
+            }
 
             // Disputed: escrow must be Paused
             (DeliveryStatus::Disputed, shared_types::EscrowStatus::Paused) => true,
 
             // Resolved: dispute outcome applied to escrow (refund, payout, or split) (Issue #447)
             (DeliveryStatus::Resolved, shared_types::EscrowStatus::Refunded) => true,
-            (DeliveryStatus::Resolved, shared_types::EscrowStatus::Released) => true,
-            (DeliveryStatus::Resolved, shared_types::EscrowStatus::Split) => true,
+            (DeliveryStatus::Resolved, shared_types::EscrowStatus::Released)
+            | (DeliveryStatus::Resolved, shared_types::EscrowStatus::Split) => has_matching_driver,
 
             // Cancelled: escrow should be Refunded. This covers both the
             // normal sender-initiated cancel path and the admin holdback-refund
@@ -1594,12 +1601,39 @@ impl DeliveryContract {
         }
     }
 
-    /// Get all delivery IDs created by a sender.
+    /// Return the total number of deliveries created on this contract.
+    pub fn get_delivery_count(env: Env) -> u64 {
+        read_delivery_counter(&env)
+    }
+
+    /// Return the number of deliveries indexed for `owner` under `kind`
+    /// (`0` = sender, `1` = recipient, `2` = driver).
+    ///
+    /// Panics with `DeliveryError::InvalidIndexKind` if `kind > 2`.
+    pub fn get_owner_delivery_count(env: Env, owner: Address, kind: u32) -> u32 {
+        if kind > 2 {
+            panic_with_error!(&env, DeliveryError::InvalidIndexKind);
+        }
+        let len_key = DataKey::DeliveryIndexLen(owner, kind);
+        let len: u32 = env.storage().persistent().get(&len_key).unwrap_or(0);
+        if len > 0 {
+            extend_index_ttl(&env, &len_key);
+        }
+        len
+    }
+
+    /// Get up to 100 delivery IDs created by a sender (first page, offset 0).
+    ///
+    /// For callers with more than 100 deliveries, use `get_owner_delivery_count`
+    /// together with `get_deliveries_page` to paginate through all records.
     pub fn get_deliveries_by_sender(env: Env, sender: Address) -> soroban_sdk::Vec<DeliveryId> {
         index_page(&env, sender, 0, 0, 100)
     }
 
-    /// Get all delivery IDs with a specific recipient.
+    /// Get up to 100 delivery IDs with a specific recipient (first page, offset 0).
+    ///
+    /// For callers with more than 100 deliveries, use `get_owner_delivery_count`
+    /// together with `get_deliveries_page` to paginate through all records.
     pub fn get_deliveries_by_recipient(
         env: Env,
         recipient: Address,
@@ -1607,7 +1641,10 @@ impl DeliveryContract {
         index_page(&env, recipient, 1, 0, 100)
     }
 
-    /// Get all delivery IDs assigned to a specific driver.
+    /// Get up to 100 delivery IDs assigned to a specific driver (first page, offset 0).
+    ///
+    /// For callers with more than 100 deliveries, use `get_owner_delivery_count`
+    /// together with `get_deliveries_page` to paginate through all records.
     pub fn get_deliveries_by_driver(
         env: Env,
         driver: Address,

@@ -1,9 +1,9 @@
 #![no_std]
 
 use shared_types::{
-    escrow_key, events, is_admin, HIGH_VALUE_DISPUTE_THRESHOLD, ttl, DeliveryRecord, DeliveryStatus, EscrowRecord, EscrowStatus,
-    TrustchainError, PendingPeerContractChange, ProtocolConfig, StorageKey,
-    HIGH_VALUE_DISPUTE_THRESHOLD,
+    escrow_key, events, is_admin, ttl, DeliveryRecord, DeliveryStatus, EscrowRecord, EscrowStatus,
+    PendingPeerContractChange, ProtocolConfig, SettlementFallbackReason,
+    SettlementSwapFallbackEvent, StorageKey, TrustchainError,
 };
 use soroban_sdk::{
     auth::{ContractContext, InvokerContractAuthEntry, SubContractInvocation},
@@ -754,16 +754,8 @@ fn settle_holdback_escrow(env: &Env, delivery_id: u64, mut record: EscrowRecord)
         panic_with_error!(env, TrustchainError::InsufficientFunds);
     }
 
-    let base_fee_bps: u32 = env
-        .storage()
-        .instance()
-        .get::<_, ProtocolConfig>(&StorageKey::ProtocolConfig)
-        .map(|config| config.platform_fee_bps)
-        .unwrap_or(0);
-
     let sender_volume = EscrowContract::get_sender_volume(env.clone(), record.sender.clone());
-    let effective_fee_bps = get_effective_fee_bps(env, base_fee_bps, sender_volume);
-    let platform_fee = calculate_fee(env, record.amount, effective_fee_bps);
+    let platform_fee = calculate_fee(env, record.amount, record.locked_fee_bps);
     let driver_amount = record.amount.saturating_sub(platform_fee);
 
     // Issue #460 TTL extension and the MAX_SENDER_VOLUME cap are handled
@@ -1625,6 +1617,9 @@ impl EscrowContract {
             None
         };
 
+        let sender_volume = Self::get_sender_volume(env.clone(), sender.clone());
+        let locked_fee_bps = get_effective_fee_bps(&env, config.platform_fee_bps, sender_volume);
+
         // Reject a deposit that would overflow the TotalLocked accumulator
         // before any funds move.
         let new_total_locked = checked_locked_total(&env, &token, amount);
@@ -1748,9 +1743,12 @@ impl EscrowContract {
 
         // Every escrow in the batch uses the configured protocol token; reject a
         // foreign token before any transfer is attempted, mirroring create_escrow.
-        if token != load_protocol_config(&env).token {
+        let config = load_protocol_config(&env);
+        if token != config.token {
             panic_with_error!(&env, EscrowError::InvalidToken);
         }
+        let sender_volume = Self::get_sender_volume(env.clone(), sender.clone());
+        let locked_fee_bps = get_effective_fee_bps(&env, config.platform_fee_bps, sender_volume);
 
         /* Legacy index batching (replaced by bounded pages).
         let sender_key = DataKey::EscrowsBySender(sender.clone());
@@ -1988,16 +1986,8 @@ impl EscrowContract {
             panic_with_error!(&env, TrustchainError::InsufficientFunds);
         }
 
-        let base_fee_bps: u32 = env
-            .storage()
-            .instance()
-            .get::<_, ProtocolConfig>(&StorageKey::ProtocolConfig)
-            .map(|config| config.platform_fee_bps)
-            .unwrap_or(0);
-
         let sender_volume = Self::get_sender_volume(env.clone(), record.sender.clone());
-        let effective_fee_bps = get_effective_fee_bps(&env, base_fee_bps, sender_volume);
-        let platform_fee = calculate_fee(&env, record.amount, effective_fee_bps);
+        let platform_fee = calculate_fee(&env, record.amount, record.locked_fee_bps);
         let driver_amount = record.amount.saturating_sub(platform_fee);
 
         // Issue #460 TTL extension and the MAX_SENDER_VOLUME cap are handled
@@ -2246,15 +2236,8 @@ impl EscrowContract {
         // the fee snapshotted at funding time (Issue #108) so a post-funding
         // admin fee or tier change cannot alter the settled amounts.
         let settle_params: Option<(Option<Address>, i128, i128)> = if release_to_driver {
-            let base_fee_bps: u32 = env
-                .storage()
-                .instance()
-                .get::<_, ProtocolConfig>(&StorageKey::ProtocolConfig)
-                .map(|config| config.platform_fee_bps)
-                .unwrap_or(0);
             let sender_volume = Self::get_sender_volume(env.clone(), record.sender.clone());
-            let effective_fee_bps = get_effective_fee_bps(&env, base_fee_bps, sender_volume);
-            let platform_fee = calculate_fee(&env, record.amount, effective_fee_bps);
+            let platform_fee = calculate_fee(&env, record.amount, record.locked_fee_bps);
             let driver_amount = record.amount.saturating_sub(platform_fee);
 
             // Issue #460 TTL extension and the MAX_SENDER_VOLUME cap are handled
@@ -2338,15 +2321,8 @@ impl EscrowContract {
             .unwrap_or_else(|| panic_with_error!(&env, EscrowError::ArithmeticOverflow));
         let driver_share_amount = record.amount - sender_amount;
 
-        let base_fee_bps: u32 = env
-            .storage()
-            .instance()
-            .get::<_, ProtocolConfig>(&StorageKey::ProtocolConfig)
-            .map(|config| config.platform_fee_bps)
-            .unwrap_or(0);
         let sender_volume = Self::get_sender_volume(env.clone(), record.sender.clone());
-        let effective_fee_bps = get_effective_fee_bps(&env, base_fee_bps, sender_volume);
-        let platform_fee = calculate_fee(&env, driver_share_amount, effective_fee_bps);
+        let platform_fee = calculate_fee(&env, driver_share_amount, record.locked_fee_bps);
         let net_driver_amount = driver_share_amount.saturating_sub(platform_fee);
 
         // Issue #460 TTL extension and the MAX_SENDER_VOLUME cap are handled
