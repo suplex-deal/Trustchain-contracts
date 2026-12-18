@@ -18,11 +18,10 @@ resolved dependency tree always matches what's checked in:
 - `.github/workflows/ci.yml` (`typescript_sdk` job) already does this correctly:
   `npm ci` in `sdk/typescript`, followed by `npm test`, `tsc --noEmit`, and the
   build step.
-- `sdk/typescript/README.md`'s "Installation" section previously told SDK
-  *consumers* to run `npm install @trustchain/sdk` from the registry, which is
-  correct for consumers (there's no lockfile to match when installing a
-  published package) but was easy to misread as guidance for *contributors*
-  working in this repo. Contributors building the SDK locally must run
+- `sdk/typescript/README.md`'s "Installation" section documents local-path
+  installation from a repository checkout because `@trustchain/sdk` is currently
+  marked `"private": true` in `sdk/typescript/package.json` and is not
+  published to the npm registry. Contributors building the SDK locally must run
   `npm ci` from `sdk/typescript/` to get the exact locked dependency tree
   before `npm run build` / `npm test`, matching the CI job above.
 

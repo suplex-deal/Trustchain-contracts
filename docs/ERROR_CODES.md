@@ -35,6 +35,7 @@ define no local error enum and raise only the shared `TrustchainError` below.
 | 13 | `TimelockNotElapsed` | A requested timelocked operation was attempted before its delay elapsed. |
 | 14 | `NoPendingContractChange` | A peer-contract `confirm_*` call was made with no proposal pending. |
 | 15 | `ContractChangeTimelockNotElapsed` | A peer-contract change was confirmed before its three-day review period elapsed. |
+| 16 | `InvalidAddress` | An initializer or configuration address is invalid (e.g. the contract's own address or a duplicate peer address). |
 
 Note: codes `7` and `10` are intentionally unused gaps left by prior variant removals —
 they are not reserved for anything and should not be inferred to mean "no error."

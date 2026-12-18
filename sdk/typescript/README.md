@@ -6,8 +6,32 @@ Typed SDK for interacting with Trustchain-contracts on Stellar Soroban.
 
 ## Installation
 
+> **Note:** `@trustchain/sdk` is currently marked `"private": true` in
+> [`package.json`](package.json) and is **not** published to the public npm
+> registry. `npm install @trustchain/sdk` from the registry will fail until a
+> public release is published.
+
+Install the SDK from a local checkout of this repository:
+
 ```bash
-npm install @trustchain/sdk
+# 1. Clone the repository and build the SDK using the committed lockfile
+git clone https://github.com/suplex-deal/Trustchain-contracts.git
+cd Trustchain-contracts/sdk/typescript
+npm ci
+npm run build
+
+# 2. In your consuming TypeScript/Node.js project, install from the local path:
+npm install /path/to/Trustchain-contracts/sdk/typescript
+```
+
+Or reference it directly in your consuming project's `package.json`:
+
+```json
+{
+  "dependencies": {
+    "@trustchain/sdk": "file:../Trustchain-contracts/sdk/typescript"
+  }
+}
 ```
 
 > **Working on the SDK in this repo (contributors):** don't run `npm install`

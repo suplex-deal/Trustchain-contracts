@@ -59,6 +59,7 @@ const ERROR_NAMES: Record<number, string[]> = {
     'FleetError.InternalStorageError',
   ],
   13: ['FleetError.DriverNotRegistered'],
+  16: ['TrustchainError.InvalidAddress'],
   18: ['FleetError.InviteExpired'],
 };
 

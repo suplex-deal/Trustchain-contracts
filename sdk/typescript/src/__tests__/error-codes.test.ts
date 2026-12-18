@@ -54,6 +54,7 @@ describe('SDK error code parity with the Rust enums', () => {
 
   test('ErrorCodes exposes LimitExceeded as 12 (Issue #475)', () => {
     expect(ErrorCodes.LimitExceeded).toBe(12);
+    expect(ErrorCodes.InvalidAddress).toBe(16);
   });
 
   test('EscrowErrorCodes mirrors EscrowError (Issue #476)', () => {

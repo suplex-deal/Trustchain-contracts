@@ -3653,6 +3653,9 @@ pub enum TrustchainError {
     ProtocolPaused = 11,        // Protocol paused, fund movements halted
     LimitExceeded = 12,         // A bounded collection is already at its max length
     TimelockNotElapsed = 13,    // A timelocked operation was attempted too early
+    NoPendingContractChange = 14, // No peer-contract address change is pending
+    ContractChangeTimelockNotElapsed = 15, // Peer-contract change is within its review period
+    InvalidAddress = 16,        // Invalid initializer or configuration address (self or duplicate)
 }
 ```
 

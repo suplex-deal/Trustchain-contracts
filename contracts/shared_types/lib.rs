@@ -37,6 +37,8 @@ pub enum TrustchainError {
     NoPendingContractChange = 14,
     /// A peer-contract address change is still within its review period.
     ContractChangeTimelockNotElapsed = 15,
+    /// An initializer or configuration address is invalid (e.g., self-address or duplicate).
+    InvalidAddress = 16,
 }
 
 /// Review window applied to changes of cross-contract dependencies.
@@ -1626,5 +1628,64 @@ mod test {
             DELIVERY_CONTRACT_INITIALIZED => delivery_contract_initialized,
             SWAP_ROUTER_UPDATED => swap_router_updated,
         }
+    }
+
+    #[soroban_sdk::contract]
+    struct DummyInitContract;
+
+    #[soroban_sdk::contractimpl]
+    impl DummyInitContract {}
+
+    #[test]
+    fn trustchain_error_discriminants_remain_stable() {
+        assert_eq!(TrustchainError::Unauthorized as u32, 1);
+        assert_eq!(TrustchainError::AlreadyInitialized as u32, 2);
+        assert_eq!(TrustchainError::NotInitialized as u32, 3);
+        assert_eq!(TrustchainError::DeliveryNotFound as u32, 4);
+        assert_eq!(TrustchainError::InvalidState as u32, 5);
+        assert_eq!(TrustchainError::InsufficientFunds as u32, 6);
+        assert_eq!(TrustchainError::DuplicateDelivery as u32, 8);
+        assert_eq!(TrustchainError::ProviderNotFound as u32, 9);
+        assert_eq!(TrustchainError::ProtocolPaused as u32, 11);
+        assert_eq!(TrustchainError::LimitExceeded as u32, 12);
+        assert_eq!(TrustchainError::TimelockNotElapsed as u32, 13);
+        assert_eq!(TrustchainError::NoPendingContractChange as u32, 14);
+        assert_eq!(TrustchainError::ContractChangeTimelockNotElapsed as u32, 15);
+        assert_eq!(TrustchainError::InvalidAddress as u32, 16);
+    }
+
+    #[test]
+    fn validate_init_addresses_accepts_distinct_non_self_addresses() {
+        let env = Env::default();
+        let contract_id = env.register(DummyInitContract, ());
+        let a = Address::generate(&env);
+        let b = Address::generate(&env);
+        let c = Address::generate(&env);
+        env.as_contract(&contract_id, || {
+            validate_init_addresses(&env, &[&a, &b, &c]);
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Contract, #16)")]
+    fn validate_init_addresses_rejects_self_address() {
+        let env = Env::default();
+        let contract_id = env.register(DummyInitContract, ());
+        let a = Address::generate(&env);
+        env.as_contract(&contract_id, || {
+            validate_init_addresses(&env, &[&a, &contract_id]);
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Contract, #16)")]
+    fn validate_init_addresses_rejects_repeated_address() {
+        let env = Env::default();
+        let contract_id = env.register(DummyInitContract, ());
+        let a = Address::generate(&env);
+        let b = Address::generate(&env);
+        env.as_contract(&contract_id, || {
+            validate_init_addresses(&env, &[&a, &b, &a]);
+        });
     }
 }

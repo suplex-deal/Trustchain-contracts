@@ -1,49 +1,54 @@
 # Production Readiness Checklist
 
-## Status: 8/10 - In Progress (Reentrancy Coverage & External Audit Pending)
+## Status: Pre-Production — Not Ready for Mainnet (Build, Hardening & Audit Blockers Open)
 
-Trustchain-contracts are undergoing production hardening. The critical access-control and dispute-path issues identified in earlier reviews have been resolved. The remaining gap before mainnet is limited reentrancy test coverage and completion of a third-party security audit.
+Trustchain-contracts are **not yet production-ready**. While core contract modules and CI/CD scaffolding are in place, the repository currently has unresolved build/SDK issues, limited cross-contract reentrancy coverage, no completed third-party security audit, and ~175 open engineering and security issues in the upstream tracker.
 
-> **How this document is maintained:** Each ❌ and ⚠️ item below must be linked to an open GitHub issue. When an issue is closed, the corresponding item must be updated to ✅ or removed. The "Assessment Date" at the bottom must be updated at that time. A scoring section that is never revisited will drift; link to the tracker rather than restating it.
+> **How this document is maintained:** Each ❌ and ⚠️ item below must reference a verified open GitHub issue (matching its actual title) or a stable local file/symbol reference. When an issue is closed, the corresponding item must be updated to ✅ or removed, and the "Assessment Date" at the bottom must be updated. A scoring section that is never revisited will drift; link to the tracker rather than restating it.
 
 ---
 
-## 1. Code Quality ✅ (10/10)
+## 1. Code Quality ⚠️
 
 ### Implemented
-- [x] Comprehensive error handling with custom error types
-- [x] Input validation on all public functions
+- [x] Custom error types (`TrustchainError`, `EscrowError`, `DeliveryError`, `FleetError`)
+- [x] Input validation on public functions (including `validate_init_addresses` in `contracts/shared_types/lib.rs`)
 - [x] Saturating math to prevent overflow
 - [x] No unsafe code blocks
-- [x] Rust formatting standards (rustfmt.toml)
-- [x] Linting rules enforced (Clippy)
+- [x] Rust formatting standards (`rustfmt.toml`)
+- [x] Linting rules enforced (Clippy in `.github/workflows/ci.yml`)
 - [x] Code documentation and comments
 - [x] Modular architecture with shared types
+
+### Remaining Gaps
+- ❌ **Build & SDK verification** — `shared_types` lacked `TrustchainError::InvalidAddress` (blocking workspace compilation until resolved), and `sdk/typescript/src/clients/escrow.client.ts` currently has a TypeScript syntax error (`import * EscrowTypes`) that breaks `npm run build`.
+- ⚠️ **Contract hardening** — Peer-contract setters and admin flows (e.g., `dispute_resolution_contract::set_escrow_contract`, `fleet_management_contract::admin_reassign_fleet_owner`, `escrow_contract` pause/sweep guards [#251](https://github.com/suplex-deal/Trustchain-contracts/issues/251), candidate address validation [#252](https://github.com/suplex-deal/Trustchain-contracts/issues/252)) have open hardening issues.
 
 ### Evidence
 - `rustfmt.toml` — Formatting standards
 - `deny.toml` — Dependency security checks
 - `.editorconfig` — Editor consistency
-- Clean compilation with zero warnings
+- `contracts/shared_types/lib.rs` — Shared error and type definitions
 
 ---
 
-## 2. Testing ✅ (9/10)
+## 2. Testing ⚠️
 
 ### Implemented
 - [x] Unit tests for all contracts
 - [x] Integration tests for cross-contract flows
 - [x] Property-based testing framework
-- [x] Test coverage enforced at ≥ 80% project target (see `codecov.yml`)
+- [x] Test coverage target configured at ≥ 80% project target (see `codecov.yml`)
 - [x] Security-specific test cases
 - [x] Edge case coverage
 - [x] Mock contracts for testing
 - [x] Automated test execution in CI
-- [x] Reentrancy test: `test_release_escrow_rejects_reentrant_call_during_settlement_swap` (mock `MaliciousSettlementContract`)
-- [x] Reentrancy test: `test_release_escrow_rejects_reentrant_refund_via_fleet_get_payout_address`
+- [x] Reentrancy test: `test_release_escrow_rejects_reentrant_call_during_settlement_swap` (`contracts/escrow_contract/test.rs`)
+- [x] Reentrancy test: `test_release_escrow_rejects_reentrant_refund_via_fleet_get_payout_address` (`contracts/escrow_contract/test.rs`)
 
-### Remaining Gap
-- ⚠️ **Limited reentrancy coverage** — Reentrancy is tested at two call sites; other cross-contract paths are not yet covered. Issue [#238](https://github.com/suplex-deal/Trustchain-contracts/issues/238) tracks expanding this coverage.
+### Remaining Gaps
+- ⚠️ **Limited reentrancy coverage** — Reentrancy is tested at two call sites; other cross-contract paths are not yet covered by malicious-callback tests.
+- ⚠️ **SDK parity & coverage gaps** — See [#338](https://github.com/suplex-deal/Trustchain-contracts/issues/338) (*Implement the SDK method-parity test described in SDK_CONTRACT_PARITY.md*) and [#321](https://github.com/suplex-deal/Trustchain-contracts/issues/321) (*Include TypeScript SDK coverage in Codecov reporting instead of uploading Rust coverage alone*).
 
 ### Evidence
 - `docs/TESTING.md` — Comprehensive testing guide
@@ -53,24 +58,28 @@ Trustchain-contracts are undergoing production hardening. The critical access-co
 
 ---
 
-## 3. Security ⚠️ (8/10)
+## 3. Security ⚠️
 
 ### Implemented
-- [x] Two-step admin transfer mechanism
+- [x] Two-step admin transfer mechanism (in `escrow_contract` and `dispute_resolution_contract`)
 - [x] Balance checks before transfers
 - [x] Checks-effects-interactions pattern
 - [x] State transition validation
 - [x] TTL management for storage
-- [x] Daily security audits (cargo-audit)
-- [x] Protocol-wide pause mechanism for emergency response (issue #31 ✅)
-- [x] `freeze_funds` restricted to the configured `dispute_resolution_contract` caller; unauthorized callers receive `TrustchainError::Unauthorized` — issue #7 ✅
-- [x] `test_freeze_funds_unauthorized_caller_rejected` regression test in place
-- [x] Dispute resolution path structurally sound — issue #8 ✅
+- [x] Daily security audits (`cargo-audit` in `.github/workflows/security-audit.yml`)
+- [x] Protocol-wide pause mechanism (`set_paused`, `is_paused` in `contracts/escrow_contract/lib.rs`)
+- [x] `freeze_funds` restricted to the configured `dispute_resolution_contract` caller; unauthorized callers receive `TrustchainError::Unauthorized` (`contracts/escrow_contract/lib.rs`)
+- [x] `test_freeze_funds_unauthorized_caller_rejected` regression test in place (`contracts/escrow_contract/test.rs`)
 
 ### Remaining Gaps
-- ⚠️ **Limited reentrancy coverage** — see Testing section and issue [#238](https://github.com/suplex-deal/Trustchain-contracts/issues/238)
-- ⚠️ **No formal third-party security audit completed** — required before mainnet. See Phase 3 roadmap below.
-- ⚠️ **Open pre-production issues** — issues [#64](https://github.com/suplex-deal/Trustchain-contracts/issues/64), [#140](https://github.com/suplex-deal/Trustchain-contracts/issues/140), [#141](https://github.com/suplex-deal/Trustchain-contracts/issues/141), [#142](https://github.com/suplex-deal/Trustchain-contracts/issues/142), [#143](https://github.com/suplex-deal/Trustchain-contracts/issues/143) remain open and should be resolved or triaged before mainnet.
+- ⚠️ **Limited reentrancy coverage** — Only two cross-contract call sites are covered by reentrancy tests (`contracts/escrow_contract/test.rs`).
+- ⚠️ **No formal third-party security audit completed** — Required before mainnet.
+- ⚠️ **Open protocol & security hardening issues** — ~175 open issues remain in the tracker, including:
+  - State-preserving contract upgrade route ([#154](https://github.com/suplex-deal/Trustchain-contracts/issues/154))
+  - Dispute history storage scaling ([#215](https://github.com/suplex-deal/Trustchain-contracts/issues/215))
+  - Two-step admin handover in `delivery_contract` and `identity_reputation_contract` ([#236](https://github.com/suplex-deal/Trustchain-contracts/issues/236), [#281](https://github.com/suplex-deal/Trustchain-contracts/issues/281))
+  - Pause/sweep & candidate address validation in `escrow_contract` ([#251](https://github.com/suplex-deal/Trustchain-contracts/issues/251), [#252](https://github.com/suplex-deal/Trustchain-contracts/issues/252))
+  - Peer-contract & admin setter validation in `dispute_resolution_contract` (`set_escrow_contract`) and `fleet_management_contract` (`admin_reassign_fleet_owner`)
 
 ### Evidence
 - `SECURITY.md` — Security policy
@@ -191,8 +200,8 @@ Trustchain-contracts are undergoing production hardening. The critical access-co
 - [x] Two-step admin transfer
 - [x] Fee update mechanisms
 - [x] Dispute resolution process
-- [x] Protocol-wide pause mechanism (emergency circuit breaker) — issue #31 ✅
-- [x] Dispute timeout adjustment capability — issue #32 ✅
+- [x] Protocol-wide pause mechanism (emergency circuit breaker, `contracts/escrow_contract/lib.rs`)
+- [x] Dispute timeout adjustment capability (`update_dispute_time_limit`, `contracts/dispute_resolution_contract/lib.rs`)
 - [x] Decentralization roadmap
 - [x] Transparency measures
 - [x] Community participation framework
@@ -258,47 +267,50 @@ Trustchain-contracts are undergoing production hardening. The critical access-co
 
 ## 11. Known Issues & Blockers for Production
 
-The items below are verified against the current codebase and the GitHub issue tracker. Each ⚠️ must be linked to an open issue. When an issue is closed, update this section and the "Assessment Date."
+The items below are verified against the current codebase and the GitHub issue tracker (`suplex-deal/Trustchain-contracts`).
+
+### High Priority / Release Blockers
+
+**Build & SDK Verification**
+- `contracts/shared_types/lib.rs` lacked `TrustchainError::InvalidAddress` (referenced by `validate_init_addresses`), blocking locked workspace compilation until resolved.
+- `sdk/typescript/src/clients/escrow.client.ts` currently fails TypeScript compilation (`import * EscrowTypes` syntax error on line 5).
+- Full Rust workspace build, Clippy, WASM size budget, and `cargo test --locked` must pass in CI before any release claim.
+
+**Open Protocol, Security & Operational Issues (~175 Open Issues)**
+- Upgrade / migration route not implemented: [#154](https://github.com/suplex-deal/Trustchain-contracts/issues/154) (*Implement a state-preserving contract upgrade route before relying on upgrade guide*).
+- Storage & state-scaling risks: [#215](https://github.com/suplex-deal/Trustchain-contracts/issues/215) (*Move the append-only dispute history out of instance storage*).
+- Access-control & validation gaps: [#236](https://github.com/suplex-deal/Trustchain-contracts/issues/236), [#251](https://github.com/suplex-deal/Trustchain-contracts/issues/251), [#252](https://github.com/suplex-deal/Trustchain-contracts/issues/252), [#281](https://github.com/suplex-deal/Trustchain-contracts/issues/281), as well as peer-setter and owner-reassignment checks in `contracts/dispute_resolution_contract/lib.rs` (`set_escrow_contract`) and `contracts/fleet_management_contract/lib.rs` (`admin_reassign_fleet_owner`).
+- Bug bounty alignment: [#329](https://github.com/suplex-deal/Trustchain-contracts/issues/329) (*Align bug bounty scope and amounts with the current pre-mainnet status*).
 
 ### Medium Priority
 
 **Limited Reentrancy Test Coverage**
-- Reentrancy is exercised at two call sites (`test_release_escrow_rejects_reentrant_call_during_settlement_swap`, `test_release_escrow_rejects_reentrant_refund_via_fleet_get_payout_address`).
+- Reentrancy is exercised at two call sites (`test_release_escrow_rejects_reentrant_call_during_settlement_swap`, `test_release_escrow_rejects_reentrant_refund_via_fleet_get_payout_address` in `contracts/escrow_contract/test.rs`).
 - Other cross-contract paths are not yet covered by a malicious-callback test.
-- Tracking: issue [#238](https://github.com/suplex-deal/Trustchain-contracts/issues/238)
-
-**Open Pre-Production Issues**
-- Issues [#64](https://github.com/suplex-deal/Trustchain-contracts/issues/64), [#140](https://github.com/suplex-deal/Trustchain-contracts/issues/140)–[#143](https://github.com/suplex-deal/Trustchain-contracts/issues/143) are open and should be resolved or explicitly triaged (accepted risk / deferred) before mainnet.
 
 ### Previously Listed — Now Resolved
 
 | Former Blocker | Resolution |
 |---|---|
-| Issue #7: `freeze_funds` unauthenticated | ✅ Caller restricted to configured `dispute_resolution_contract`; test `test_freeze_funds_unauthorized_caller_rejected` added |
-| Issue #8: Dispute resolution structural issues | ✅ Closed — dispute path reviewed and confirmed sound |
-| No reentrancy tests | ✅ Partially resolved — two reentrancy tests in place (limited coverage remains; see #238) |
+| `freeze_funds` unauthenticated | ✅ Caller restricted to configured `dispute_resolution_contract`; test `test_freeze_funds_unauthorized_caller_rejected` added in `contracts/escrow_contract/test.rs` |
+| Dispute resolution structural issues | ✅ Dispute path updated and tested in `contracts/dispute_resolution_contract/` |
+| No reentrancy tests | ✅ Partially resolved — two reentrancy tests in place in `contracts/escrow_contract/test.rs` (limited coverage remains) |
 
 ---
 
-## Summary of Current Status (as of September 2026)
+## Summary of Current Status (as of December 18, 2026)
 
 ### Strengths (Completed)
-- ✅ Full CI/CD with automated testing and 80% coverage enforcement
-- ✅ Comprehensive documentation (13+ docs)
-- ✅ Automated deployment scripts
-- ✅ Complete monitoring framework
-- ✅ Documented governance model with pause and timeout-setter
-- ✅ Performance optimization guide
-- ✅ Developer-friendly tooling
-- ✅ Professional issue/PR templates (with complexity/effort prompts)
-- ✅ Automated dependency management
-- ✅ `freeze_funds` properly access-controlled and tested (issues #7 ✅)
-- ✅ Dispute resolution path sound (issue #8 ✅)
-- ✅ Input validation bounds (issue #33 ✅)
+- ✅ CI/CD workflows configured for formatting, Clippy, WASM builds, coverage, and security audits
+- ✅ Comprehensive documentation (`docs/`)
+- ✅ Automated deployment and initialization scripts (`scripts/`)
+- ✅ Monitoring and governance documentation (`docs/MONITORING.md`, `docs/GOVERNANCE.md`)
+- ✅ `freeze_funds` access-controlled and tested (`contracts/escrow_contract/test.rs`)
 
-### Remaining for Mainnet
-- ⚠️ Expand reentrancy test coverage beyond two call sites (issue #238)
-- ⚠️ Resolve or triage open issues #64, #140–#143
+### Remaining for Production / Mainnet
+- ❌ Resolve workspace and TypeScript SDK build/test blockers and verify full CI pass
+- ⚠️ Resolve or triage the open engineering, security, SDK, and CI issues (~175 open issues in the upstream tracker)
+- ⚠️ Expand reentrancy test coverage beyond two call sites
 - ⚠️ Complete third-party security audit
 
 ---
@@ -331,24 +343,24 @@ The items below are verified against the current codebase and the GitHub issue t
 
 ---
 
-## Roadmap to Production Readiness (8/10 → 10/10)
+## Roadmap to Production Readiness
 
-### Phase 1: Security Hardening (COMPLETED)
-1. ✅ Issue #31: Protocol-wide pause mechanism
-2. ✅ Issue #32: Dispute timeout setter
-3. ✅ Issue #33: Input validation bounds
-4. ✅ Issue #7: Access control on `freeze_funds`
-5. ✅ Issue #8: Dispute path architectural fix
+### Phase 1: Initial Security Hardening (COMPLETED)
+1. ✅ Protocol-wide pause mechanism (`contracts/escrow_contract/lib.rs`)
+2. ✅ Dispute timeout setter (`contracts/dispute_resolution_contract/lib.rs`)
+3. ✅ Input validation bounds (`contracts/shared_types/lib.rs`)
+4. ✅ Access control on `freeze_funds` (`contracts/escrow_contract/lib.rs`)
+5. ✅ Dispute path architectural updates (`contracts/dispute_resolution_contract/lib.rs`)
 
-### Phase 2: Validation & Testing (CURRENT)
-1. ⚠️ **Expand reentrancy tests** — Issue #238: Cover additional cross-contract call sites
-2. ⚠️ **Triage open issues** — Resolve or formally defer #64, #140–#143
-3. **Test Suite Completion** — Maintain 80%+ coverage; target 85%+ after reentrancy expansion
-4. **Testnet Deployment** — Deploy and monitor on testnet
+### Phase 2: Build Stabilization, Hardening & Testing (CURRENT)
+1. ❌ **Restore clean workspace & SDK builds** — Ensure Rust workspace (`cargo test --locked`) and TypeScript SDK (`npm run build`, `npm test`) pass cleanly in CI.
+2. ⚠️ **Resolve/triage open tracker backlog** — Address open protocol, storage, access-control, SDK, and CI issues (e.g., [#154](https://github.com/suplex-deal/Trustchain-contracts/issues/154), [#215](https://github.com/suplex-deal/Trustchain-contracts/issues/215), [#236](https://github.com/suplex-deal/Trustchain-contracts/issues/236), [#251](https://github.com/suplex-deal/Trustchain-contracts/issues/251), [#252](https://github.com/suplex-deal/Trustchain-contracts/issues/252), [#281](https://github.com/suplex-deal/Trustchain-contracts/issues/281)).
+3. ⚠️ **Expand reentrancy tests** — Cover additional cross-contract call sites beyond the two existing tests.
+4. **Testnet Deployment** — Deploy and monitor on testnet after CI is green.
 
 ### Phase 3: External Audit & Launch
 1. **External Security Audit** — Engage professional auditor
-2. **Bug Bounty Program** — Activate public bounty
+2. **Bug Bounty Program** — Align scope/amounts ([#329](https://github.com/suplex-deal/Trustchain-contracts/issues/329)) and activate public bounty
 3. **Testnet Soak Test** — Run for 30 days on testnet
 4. **Community Review** — Open for community feedback
 5. **Mainnet Deployment** — Follow deployment guide
@@ -358,28 +370,28 @@ The items below are verified against the current codebase and the GitHub issue t
 
 ## Conclusion
 
-**Trustchain-contracts are production-capable on testnet; mainnet requires reentrancy test expansion and a third-party audit.**
+**Trustchain-contracts are NOT production-capable or ready for mainnet deployment at this time.**
 
-Current Assessment: **8/10** — Core functionality solid, prior critical security issues resolved, reentrancy coverage and external audit remain.
+Current Assessment: **Pre-Production / Blocked** — Core contract architecture is in place, but workspace/SDK build verification, ~175 open engineering and security issues, expanded reentrancy coverage, and a third-party security audit must be completed before production deployment.
 
-### Path to Production (8/10 → 10/10)
+### Path to Production
 
 **Must Complete Before Mainnet:**
-1. ⏳ Issue #238 — Expand reentrancy test coverage
-2. ⏳ Triage open issues #64, #140–#143
-3. ⏳ Third-party security audit
-4. ⏳ Testnet soak period (30 days)
+1. ❌ Clean Rust workspace and TypeScript SDK build/test pass in CI
+2. ⏳ Resolve or triage open protocol, security, SDK, and CI issues
+3. ⏳ Expand reentrancy test coverage across cross-contract call sites
+4. ⏳ Third-party security audit
+5. ⏳ Testnet soak period (30 days)
 
 **Ongoing Strengths:**
 - ✅ Comprehensive documentation framework
 - ✅ Automated CI/CD infrastructure
-- ✅ Professional governance model
-- ✅ Excellent developer experience
-- ✅ Strong foundational code quality and access control
+- ✅ Governance and monitoring documentation
+- ✅ Foundational access control and pause mechanisms
 
 ---
 
-**Assessment Date**: September 25, 2026
+**Assessment Date**: December 18, 2026
 **Assessed By**: Senior Blockchain Engineer / Security Review Process
-**Next Review**: After Phase 2 completion (reentrancy tests + issue triage)
-**Status**: ⚠️ IN PROGRESS — Reentrancy coverage and external audit pending before mainnet
+**Next Review**: After Phase 2 completion (clean CI build + backlog triage + reentrancy tests)
+**Status**: ❌ BLOCKED / IN PROGRESS — Build verification, open tracker issues, reentrancy coverage, and external audit pending before production
