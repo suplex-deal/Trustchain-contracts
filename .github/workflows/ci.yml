@@ -133,3 +133,14 @@ jobs:
     - name: Type check examples
       working-directory: sdk/typescript
       run: npx tsc --noEmit examples/basic-usage.ts
+
+  deployment_scripts_test:
+    name: Deployment Script Contract Tests
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v7
+
+    - name: Run deployment script contract tests
+      run: bash scripts/test-deployment-scripts.sh

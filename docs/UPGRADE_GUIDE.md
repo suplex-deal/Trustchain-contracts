@@ -88,7 +88,36 @@ If your upgrade changes data structures or storage keys, a state migration funct
 
 > **See [MIGRATION_GUIDE.md](MIGRATION_GUIDE.md) for full migration patterns**, including example `migrate_to_v2` functions, batch migration, gradual migration, testing checklists, and recovery procedures.
 >
-> **Note:** No production contract in this repository currently implements `migrate_to_v2` or calls `update_current_contract_wasm`. This tooling is aspirational, tracked in issue [#81](https://github.com/suplex-deal/Trustchain-contracts/issues/81).
+> **Note:** `escrow_contract` implements in-place upgrades via `upgrade(admin, new_wasm_hash)` (using `env.deployer().update_current_contract_wasm`) and state version migration via `migrate_to_v2(admin)`. Other workspace contracts do not yet implement `upgrade` or `migrate_to_v2`.
+
+### In-Place Upgrade Route (`escrow_contract`)
+
+To upgrade an active `escrow_contract` without changing its contract address (preserving live `EscrowRecord` entries, locked token balances, and peer-contract pointers):
+
+```bash
+# 1. Upload the new WASM binary and capture its SHA-256 hash
+NEW_WASM_HASH=$(stellar contract upload \
+  --wasm contract_v2.wasm \
+  --source deployer \
+  --network testnet)
+
+# 2. Upgrade the existing contract address in-place (admin-authorized)
+stellar contract invoke \
+  --id "$ESCROW_CONTRACT_ID" \
+  --source deployer \
+  --network testnet \
+  -- upgrade \
+  --admin "$ADMIN_ADDRESS" \
+  --new_wasm_hash "$NEW_WASM_HASH"
+
+# 3. Run state migration if upgrading across protocol versions
+stellar contract invoke \
+  --id "$ESCROW_CONTRACT_ID" \
+  --source deployer \
+  --network testnet \
+  -- migrate_to_v2 \
+  --admin "$ADMIN_ADDRESS"
+```
 
 A minimal migration call after deploying looks like:
 
@@ -118,8 +147,8 @@ If issues discovered:
 1. **Assess Impact**: Determine severity
 2. **Pause if Possible**: Call pause function if available
 3. **Notify Users**: Immediate communication
-4. **Deploy Previous Version**: Redeploy working version
-5. **Update References**: Point back to old contract
+4. **Roll Back In-Place (or Redeploy)**: For `escrow_contract`, invoke `upgrade` with the prior WASM hash (`get_previous_wasm_hash` / recorded v1 hash) at the same contract address so live escrow state and balances remain intact
+5. **Update References**: Point back to old contract if a separate address was used
 6. **Post-Mortem**: Document what went wrong
 
 ## Version Compatibility

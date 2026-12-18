@@ -7,8 +7,8 @@ use shared_types::{
 };
 use soroban_sdk::{
     auth::{ContractContext, InvokerContractAuthEntry, SubContractInvocation},
-    contract, contracterror, contractimpl, contracttype, panic_with_error, token, Address, Env,
-    IntoVal, Symbol,
+    contract, contracterror, contractimpl, contracttype, panic_with_error, token, Address, BytesN,
+    Env, IntoVal, Symbol,
 };
 
 pub mod constants {
@@ -922,6 +922,11 @@ enum DataKey {
     /// permissionlessly. Falls back to `DEFAULT_HOLDBACK_WINDOW_SECONDS`
     /// when unset (Issue #192).
     HoldbackWindow,
+    /// SHA-256 hash of the currently active WASM binary recorded by `upgrade`.
+    CurrentWasmHash,
+    /// SHA-256 hash of the previous WASM binary recorded by `upgrade`,
+    /// enabling operators to query the rollback target on-chain.
+    PreviousWasmHash,
 }
 
 const INDEX_PAGE: u32 = 64;
@@ -1034,6 +1039,22 @@ pub struct ProtocolInitialized {
     pub token: Address,
     pub platform_fee_bps: u32,
     pub protocol_version: u32,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ContractUpgraded {
+    pub admin: Address,
+    pub new_wasm_hash: BytesN<32>,
+    pub protocol_version: u32,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProtocolMigrated {
+    pub admin: Address,
+    pub from_version: u32,
+    pub to_version: u32,
 }
 
 #[contracttype]
@@ -2748,6 +2769,87 @@ impl EscrowContract {
     pub fn get_sender_volume(env: Env, sender: Address) -> u32 {
         let key = DataKey::SenderVolume(sender);
         env.storage().persistent().get(&key).unwrap_or(0)
+    }
+
+    /// Upgrade the contract WASM in-place at the current contract address.
+    ///
+    /// Preserves all live `EscrowRecord` entries, token balances, `TotalLocked`
+    /// accounting, and peer-contract references (`DeliveryContract`,
+    /// `DisputeResolutionContract`, `SettlementContract`,
+    /// `FleetManagementContract`, `IdentityReputationContract`).
+    ///
+    /// Requires admin authorization. Records `PreviousWasmHash` (when a prior
+    /// `CurrentWasmHash` is present) and `CurrentWasmHash` so operators can
+    /// inspect the rollback target on-chain.
+    #[allow(deprecated)] // events().publish() is deprecated in SDK 27.0.0 but still functional; tracked in SOROBAN_SDK_27_MIGRATION.md#event-system-migration (Issue #114)
+    pub fn upgrade(env: Env, admin: Address, new_wasm_hash: BytesN<32>) {
+        require_admin(&env, &admin);
+        admin.require_auth();
+
+        if let Some(current_hash) = env
+            .storage()
+            .instance()
+            .get::<_, BytesN<32>>(&DataKey::CurrentWasmHash)
+        {
+            env.storage()
+                .instance()
+                .set(&DataKey::PreviousWasmHash, &current_hash);
+        }
+        env.storage()
+            .instance()
+            .set(&DataKey::CurrentWasmHash, &new_wasm_hash);
+
+        let protocol_version = load_protocol_config(&env).protocol_version;
+        extend_instance_ttl(&env);
+
+        env.events().publish(
+            (Symbol::new(&env, "contract_upgraded"),),
+            ContractUpgraded {
+                admin,
+                new_wasm_hash: new_wasm_hash.clone(),
+                protocol_version,
+            },
+        );
+
+        env.deployer().update_current_contract_wasm(new_wasm_hash);
+    }
+
+    /// Migrate on-chain protocol state to version 2 without disturbing active
+    /// escrow records, locked balances, or peer-contract references.
+    ///
+    /// Requires admin authorization and fails with `EscrowError::InvalidState`
+    /// if the protocol version is already `>= 2`.
+    #[allow(deprecated)] // events().publish() is deprecated in SDK 27.0.0 but still functional; tracked in SOROBAN_SDK_27_MIGRATION.md#event-system-migration (Issue #114)
+    pub fn migrate_to_v2(env: Env, admin: Address) {
+        require_admin(&env, &admin);
+        admin.require_auth();
+
+        let mut config = load_protocol_config(&env);
+        if config.protocol_version >= 2 {
+            panic_with_error!(&env, EscrowError::InvalidState);
+        }
+
+        let from_version = config.protocol_version;
+        config.protocol_version = 2;
+        save_protocol_config(&env, &config);
+        extend_instance_ttl(&env);
+
+        env.events().publish(
+            (Symbol::new(&env, "protocol_migrated"),),
+            ProtocolMigrated {
+                admin,
+                from_version,
+                to_version: 2,
+            },
+        );
+    }
+
+    pub fn get_current_wasm_hash(env: Env) -> Option<BytesN<32>> {
+        env.storage().instance().get(&DataKey::CurrentWasmHash)
+    }
+
+    pub fn get_previous_wasm_hash(env: Env) -> Option<BytesN<32>> {
+        env.storage().instance().get(&DataKey::PreviousWasmHash)
     }
 }
 

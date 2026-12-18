@@ -7974,3 +7974,94 @@ fn test_escrow_index_offset_past_end_is_empty() {
     assert_eq!(client.get_escrows_page(&sender, &0, &1, &10).len(), 0);
     assert_eq!(client.get_escrows_page(&sender, &0, &0, &0).len(), 0);
 }
+
+#[test]
+fn test_migrate_to_v2_preserves_escrow_state_balances_and_peer_references() {
+    let (env, contract_id) = setup_env();
+    let client = EscrowContractClient::new(&env, &contract_id);
+
+    let admin = Address::generate(&env);
+    let token_admin = Address::generate(&env);
+    let token = setup_token(&env, &token_admin);
+    let sender = Address::generate(&env);
+    let recipient = Address::generate(&env);
+    let driver = Address::generate(&env);
+
+    client.init(&admin, &token, &250);
+
+    let dispute_contract = Address::generate(&env);
+    let fleet_contract = Address::generate(&env);
+    let identity_contract = Address::generate(&env);
+    let settlement_contract = Address::generate(&env);
+
+    client.set_dispute_resolution_contract(&admin, &dispute_contract);
+    client.set_fleet_management_contract(&admin, &fleet_contract);
+    client.set_identity_reputation_contract(&admin, &identity_contract);
+    client.set_settlement_contract(&admin, &settlement_contract);
+
+    let amount: i128 = 5_000;
+    mint(&env, &token, &sender, amount);
+    client.create_escrow(&sender, &recipient, &driver, &9001u64, &token, &amount, &None);
+
+    let token_client = token::Client::new(&env, &token);
+    assert_eq!(client.get_protocol_version(), 1);
+    assert_eq!(client.get_total_locked(&token), amount);
+    assert_eq!(token_client.balance(&contract_id), amount);
+
+    client.migrate_to_v2(&admin);
+
+    assert_eq!(client.get_protocol_version(), 2);
+
+    // Second migration attempt must be rejected.
+    let second = client.try_migrate_to_v2(&admin);
+    match second {
+        Err(Ok(err)) => assert_eq!(err, EscrowError::InvalidState.into()),
+        _ => panic!("Expected EscrowError::InvalidState on duplicate migrate_to_v2"),
+    }
+
+    // Active escrow record, locked balance, and peer references are preserved.
+    let record = client.get_escrow(&9001u64);
+    assert_eq!(record.sender, sender);
+    assert_eq!(record.recipient, recipient);
+    assert_eq!(record.driver, driver);
+    assert_eq!(record.amount, amount);
+    assert_eq!(record.status, EscrowState::Locked);
+    assert_eq!(client.get_total_locked(&token), amount);
+    assert_eq!(token_client.balance(&contract_id), amount);
+    assert_eq!(client.get_dispute_resolution_contract(), Some(dispute_contract));
+    assert_eq!(client.get_fleet_management_contract(), Some(fleet_contract));
+    assert_eq!(client.get_identity_reputation_contract(), Some(identity_contract));
+    assert_eq!(
+        client.get_pending_settlement_contract().map(|p| p.new_address),
+        Some(settlement_contract)
+    );
+
+    // Active escrow remains fully operable after migration.
+    client.release_funds(&recipient, &9001u64);
+    assert_eq!(client.get_total_locked(&token), 0);
+    assert_eq!(client.get_escrow(&9001u64).status, EscrowState::Released);
+}
+
+#[test]
+fn test_migrate_to_v2_and_upgrade_reject_non_admin() {
+    let (env, contract_id) = setup_env();
+    let client = EscrowContractClient::new(&env, &contract_id);
+
+    let admin = Address::generate(&env);
+    let stranger = Address::generate(&env);
+    let token = setup_token(&env, &Address::generate(&env));
+    client.init(&admin, &token, &0);
+
+    let migrate_res = client.try_migrate_to_v2(&stranger);
+    match migrate_res {
+        Err(Ok(err)) => assert_eq!(err, TrustchainError::Unauthorized.into()),
+        _ => panic!("Expected TrustchainError::Unauthorized on non-admin migrate_to_v2"),
+    }
+
+    let dummy_hash = soroban_sdk::BytesN::from_array(&env, &[7u8; 32]);
+    let upgrade_res = client.try_upgrade(&stranger, &dummy_hash);
+    match upgrade_res {
+        Err(Ok(err)) => assert_eq!(err, TrustchainError::Unauthorized.into()),
+        _ => panic!("Expected TrustchainError::Unauthorized on non-admin upgrade"),
+    }
+}

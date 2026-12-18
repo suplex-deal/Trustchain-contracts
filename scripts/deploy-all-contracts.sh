@@ -132,10 +132,10 @@ deploy_contract() {
     local contract_name=$1
     local wasm_path="$PROJECT_ROOT/target/wasm32v1-none/release/${contract_name}.wasm"
     
-    echo "${YELLOW}Deploying $contract_name...${NC}"
+    echo "${YELLOW}Deploying $contract_name...${NC}" >&2
     
     if [ ! -f "$wasm_path" ]; then
-        echo "${RED}❌ WASM file not found: $wasm_path${NC}"
+        echo "${RED}❌ WASM file not found: $wasm_path${NC}" >&2
         return 1
     fi
     
@@ -145,12 +145,12 @@ deploy_contract() {
         --network "$NETWORK" 2>&1)
     
     if [ $? -eq 0 ]; then
-        echo "${GREEN}✓ $contract_name deployed: $contract_id${NC}"
+        echo "${GREEN}✓ $contract_name deployed: $contract_id${NC}" >&2
         echo "$contract_id"
         return 0
     else
-        echo "${RED}❌ Failed to deploy $contract_name${NC}"
-        echo "$contract_id"
+        echo "${RED}❌ Failed to deploy $contract_name${NC}" >&2
+        echo "$contract_id" >&2
         return 1
     fi
 }

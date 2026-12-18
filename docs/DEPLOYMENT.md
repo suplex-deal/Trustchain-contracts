@@ -177,6 +177,8 @@ export ESCROW_CONTRACT_ID=<returned_contract_id>
 # Contract IDs will be saved to contract-ids-testnet.json
 ```
 
+> **Note:** The committed `contract-ids-testnet.json` in the repository is marked `"historical": true` (a 5-contract snapshot predating `settlement_contract`) and is excluded from initialization input. `initialize-all-contracts.sh` will reject a historical manifest with a warning until you regenerate `contract-ids-testnet.json` via `./scripts/deploy-all-contracts.sh testnet`.
+
 ### CI Deployment (GitHub Actions)
 
 The **Deploy to Testnet** workflow (`.github/workflows/deploy-testnet.yml`) is

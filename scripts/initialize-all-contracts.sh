@@ -39,6 +39,16 @@ if [ ! -f "$CONTRACT_IDS_FILE" ]; then
     exit 1
 fi
 
+# Issue #151: Reject historical manifests (e.g. the committed 5-contract
+# testnet snapshot that predates settlement_contract) with an explicit warning
+# before attempting any CLI or preflight checks.
+if grep -q '"historical"[[:space:]]*:[[:space:]]*true' "$CONTRACT_IDS_FILE"; then
+    echo "⚠️  HISTORICAL MANIFEST: $CONTRACT_IDS_FILE is marked as historical and excluded from deployment/initialization input." >&2
+    echo "   It predates the six-contract workspace (missing settlement_contract)." >&2
+    echo "   Run ./scripts/deploy-all-contracts.sh $NETWORK to generate a complete six-contract manifest first." >&2
+    exit 1
+fi
+
 # Load environment variables
 if [ -f "$PROJECT_ROOT/.env" ]; then
     source "$PROJECT_ROOT/.env"

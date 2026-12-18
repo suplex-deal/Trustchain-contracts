@@ -14,8 +14,58 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  validate_sdk:
+    name: Validate TypeScript SDK
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v7
+
+    - name: Set up Node.js
+      uses: actions/setup-node@v7
+      with:
+        node-version: '20'
+        cache: 'npm'
+        cache-dependency-path: sdk/typescript/package-lock.json
+
+    - name: Validate tag matches SDK package version
+      run: |
+        set -euo pipefail
+        TAG_VERSION="${GITHUB_REF#refs/tags/}"
+        TAG_VERSION="${TAG_VERSION#v}"
+        SDK_VERSION="$(jq -r '.version' sdk/typescript/package.json)"
+        echo "Release tag version: ${TAG_VERSION}"
+        echo "SDK package version: ${SDK_VERSION}"
+        if [ "${TAG_VERSION}" != "${SDK_VERSION}" ]; then
+          echo "::error::Release tag version (${TAG_VERSION}) does not match sdk/typescript/package.json version (${SDK_VERSION})."
+          exit 1
+        fi
+        echo "Tag v${TAG_VERSION} matches sdk/typescript/package.json."
+
+    - name: Install SDK dependencies
+      working-directory: sdk/typescript
+      run: npm ci
+
+    - name: Test SDK
+      working-directory: sdk/typescript
+      run: npm test
+
+    - name: Type check SDK
+      working-directory: sdk/typescript
+      run: npx tsc --noEmit
+
+    - name: Build SDK
+      working-directory: sdk/typescript
+      run: npm run build
+
+    - name: Type check SDK examples
+      working-directory: sdk/typescript
+      run: npx tsc --noEmit examples/basic-usage.ts
+
   create_release:
     name: Create Release
+    needs: validate_sdk
     runs-on: ubuntu-latest
     # Creating a GitHub release and uploading assets needs `contents: write`
     # and nothing else. Declared at the job level so the workflow behaves

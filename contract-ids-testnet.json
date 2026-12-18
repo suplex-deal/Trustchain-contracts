@@ -1,5 +1,7 @@
 {
   "network": "testnet",
+  "historical": true,
+  "note": "Historical 5-contract testnet manifest (2026-09-18) predating settlement_contract. Excluded from live initialization input; run ./scripts/deploy-all-contracts.sh testnet to generate a complete 6-contract manifest.",
   "deployed_at": "2026-09-18T16:20:12Z",
   "deployer_address": "GAOS23MG6Y4V7IGWGY5YIEZPC54WHFGGJLJHSTQOQLKE3GMFO34TNXRY",
   "contracts": {
