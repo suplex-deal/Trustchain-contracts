@@ -238,13 +238,9 @@ export class DeliveryClient {
 
   /**
    * Set the dispute resolution contract address (admin only).
-   *
-   * This contract is the only caller permitted to drive a delivery into
-   * `Disputed`: `raise_dispute` is deliberately not a user entry point, so a
-   * delivery party cannot pause the escrow without a recorded dispute case.
    */
   async setDisputeResolutionContract(
-    disputeContractId: string,
+    disputeResolutionContractId: string,
     options?: ContractInvokeOptions
   ): Promise<void> {
     const admin = options?.sourceAccount;
@@ -253,34 +249,9 @@ export class DeliveryClient {
     }
     await this.invoker.call(
       'set_dispute_resolution_contract',
-      [address(admin), address(disputeContractId)],
+      [address(admin), address(disputeResolutionContractId)],
       options
     );
-  }
-
-  /**
-   * Explicitly enable or disable no-identity mode (admin only).
-   *
-   * By default `assign_driver` fails closed with `IdentityNotConfigured` when
-   * no identity contract is configured. Standalone deployments that do not
-   * run the identity contract must opt in with `optional = true`. Once an
-   * identity contract is configured its checks always apply, and
-   * `require_kyc` still fails closed without one.
-   */
-  async setIdentityOptional(optional: boolean, options?: ContractInvokeOptions): Promise<void> {
-    const admin = options?.sourceAccount;
-    if (!admin) {
-      throw new Error('setIdentityOptional requires options.sourceAccount as admin');
-    }
-    await this.invoker.call('set_identity_optional', [address(admin), bool(optional)], options);
-  }
-
-  /**
-   * `true` when no-identity mode is enabled; `false` (default) means
-   * `assign_driver` requires a configured identity contract.
-   */
-  async getIdentityOptional(options?: ContractInvokeOptions): Promise<boolean> {
-    return Boolean(await this.invoker.call('get_identity_optional', [], options));
   }
 
   /**
@@ -291,221 +262,227 @@ export class DeliveryClient {
   }
 
   /**
-   * Enable or disable the driver KYC gate (admin only).
-   *
-   * When enabled, `assign_driver` rejects drivers whose identity profile is not
-   * KYC-verified. The gate is skipped while no identity contract is configured.
-   * Rejects with `Unauthorized` when `params.admin` is not the stored admin and
-   * leaves the current setting unchanged.
+   * Get the identity reputation contract address
    */
-  async setRequireKyc(params: DeliveryTypes.SetRequireKycParams, options?: ContractInvokeOptions): Promise<void> {
-    await this.invoker.call('set_require_kyc', [address(params.admin), bool(params.required)], options);
-  }
-
-  /**
-   * Read the driver KYC gate. `false` (the contract default) means disabled.
-   */
-  async getRequireKyc(options?: ContractInvokeOptions): Promise<boolean> {
-    return Boolean(await this.invoker.call('get_require_kyc', [], options));
-  }
-
-  /**
-   * Get the identity contract address
-   */
-  async getIdentityContract(options?: ContractInvokeOptions): Promise<string | null> {
+  async getIdentityReputationContract(options?: ContractInvokeOptions): Promise<string | null> {
     return decodeOptional(await this.invoker.call('get_identity_reputation_contract', [], options));
   }
 
   /**
-   * Get a driver profile from the identity contract
+   * Get the total number of deliveries
    */
-  async getDriverProfile(driver: string, options?: ContractInvokeOptions): Promise<DeliveryTypes.DeliveryDriverProfile> {
-    return decodeDriverProfile(await this.invoker.call('get_driver_profile', [address(driver)], options));
+  async getDeliveryCount(options?: ContractInvokeOptions): Promise<bigint> {
+    return BigInt(String(await this.invoker.call('get_delivery_count', [], options)));
   }
 
   /**
-   * Get the combined delivery state (delivery record plus escrow status)
-   */
-  async getCombinedState(deliveryId: bigint, options?: ContractInvokeOptions): Promise<DeliveryTypes.CombinedDeliveryState> {
-    return decodeCombinedState(await this.invoker.call('get_combined_state', [u64(deliveryId)], options));
-  }
-
-  /**
-   * Get a paginated list of deliveries
+   * Get a page of delivery IDs for an owner and index kind.
+   *
+   * Mirrors the contract's `get_deliveries_page(owner, kind, offset, limit)`
+   * which returns `Vec<DeliveryId>`.
    */
   async getDeliveriesPage(
+    owner: string,
+    kind: DeliveryTypes.DeliveryIndexKind,
     offset: number,
     limit: number,
     options?: ContractInvokeOptions
-  ): Promise<DeliveryTypes.DeliveryPage> {
-    return decodeDeliveryPage(await this.invoker.call('get_deliveries_page', [u32(offset), u32(limit)], options));
-  }
-
-  /**
-   * Check if a driver is registered
-   */
-  async isDriverRegistered(driver: string): Promise<boolean> {
-    return Boolean(await this.identity().call('has_driver_profile', [address(driver)], undefined));
-  }
-
-  /**
-   * Check if a user is registered
-   */
-  async isUserRegistered(user: string): Promise<boolean> {
-    try {
-      await this.identity().call('get_user_profile', [address(user)], undefined);
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  /**
-   * Get all deliveries for a sender
-   */
-  async getDeliveriesBySender(sender: string): Promise<bigint[]> {
-    return decodeIds(await this.invoker.call('get_deliveries_by_sender', [address(sender)], undefined));
-  }
-
-  /**
-   * Get all deliveries for a recipient
-   */
-  async getDeliveriesByRecipient(recipient: string): Promise<bigint[]> {
-    return decodeIds(await this.invoker.call('get_deliveries_by_recipient', [address(recipient)], undefined));
-  }
-
-  /**
-   * Get all deliveries for a driver
-   */
-  async getDeliveriesByDriver(driver: string): Promise<bigint[]> {
-    const result = await this.invoker.call('get_deliveries_by_driver', [address(driver)], undefined);
+  ): Promise<bigint[]> {
+    const result = await this.invoker.call(
+      'get_deliveries_page',
+      [address(owner), symbol(kind), u32(offset), u32(limit)],
+      options
+    );
     return decodeIds(result);
   }
 
-  private identity(): ContractInvoker {
-    if (!this.identityInvoker) {
-      throw new Error('Identity contract is not configured');
+  /**
+   * Get a page of delivery IDs for an owner and index kind, along with the
+   * total number of indexed deliveries for that owner/kind.
+   */
+  async getDeliveriesPageWithTotal(
+    owner: string,
+    kind: DeliveryTypes.DeliveryIndexKind,
+    offset: number,
+    limit: number,
+    options?: ContractInvokeOptions
+  ): Promise<{ ids: bigint[]; total: bigint }> {
+    const [ids, total] = await Promise.all([
+      this.getDeliveriesPage(owner, kind, offset, limit, options),
+      this.getDeliveryCount(options),
+    ]);
+    return { ids, total };
+  }
+
+  /**
+   * Get deliveries sent by an owner
+   */
+  async getSenderDeliveries(
+    sender: string,
+    offset: number,
+    limit: number,
+    options?: ContractInvokeOptions
+  ): Promise<bigint[]> {
+    return this.getDeliveriesPage(sender, 'Sender', offset, limit, options);
+  }
+
+  /**
+   * Get deliveries received by an owner
+   */
+  async getRecipientDeliveries(
+    recipient: string,
+    offset: number,
+    limit: number,
+    options?: ContractInvokeOptions
+  ): Promise<bigint[]> {
+    return this.getDeliveriesPage(recipient, 'Recipient', offset, limit, options);
+  }
+
+  /**
+   * Get deliveries assigned to a driver
+   */
+  async getDriverDeliveries(
+    driver: string,
+    offset: number,
+    limit: number,
+    options?: ContractInvokeOptions
+  ): Promise<bigint[]> {
+    return this.getDeliveriesPage(driver, 'Driver', offset, limit, options);
+  }
+
+  /**
+   * Get deliveries by status
+   */
+  async getDeliveriesByStatus(
+    status: DeliveryTypes.DeliveryStatus,
+    options?: ContractInvokeOptions
+  ): Promise<bigint[]> {
+    const result = await this.invoker.call('get_deliveries_by_status', [symbol(status)], options);
+    return decodeIds(result);
+  }
+
+  /**
+   * Get deliveries by driver
+   */
+  async getDeliveriesByDriver(
+    driver: string,
+    options?: ContractInvokeOptions
+  ): Promise<bigint[]> {
+    const result = await this.invoker.call('get_deliveries_by_driver', [address(driver)], options);
+    return decodeIds(result);
+  }
+
+  /**
+   * Get deliveries by sender
+   */
+  async getDeliveriesBySender(
+    sender: string,
+    options?: ContractInvokeOptions
+  ): Promise<bigint[]> {
+    const result = await this.invoker.call('get_deliveries_by_sender', [address(sender)], options);
+    return decodeIds(result);
+  }
+
+  /**
+   * Get deliveries by recipient
+   */
+  async getDeliveriesByRecipient(
+    recipient: string,
+    options?: ContractInvokeOptions
+  ): Promise<bigint[]> {
+    const result = await this.invoker.call('get_deliveries_by_recipient', [address(recipient)], options);
+    return decodeIds(result);
+  }
+
+  /**
+   * Check if a delivery exists
+   */
+  async deliveryExists(deliveryId: bigint, options?: ContractInvokeOptions): Promise<boolean> {
+    return Boolean(await this.invoker.call('delivery_exists', [u64(deliveryId)], options));
+  }
+
+  /**
+   * Get the delivery contract admin
+   */
+  async getAdmin(options?: ContractInvokeOptions): Promise<string> {
+    return String(await this.invoker.call('get_admin', [], options));
+  }
+
+  /**
+   * Check if the contract is paused
+   */
+  async isPaused(options?: ContractInvokeOptions): Promise<boolean> {
+    return Boolean(await this.invoker.call('is_paused', [], options));
+  }
+
+  /**
+   * Pause the contract (admin only)
+   */
+  async pause(options?: ContractInvokeOptions): Promise<void> {
+    const admin = options?.sourceAccount;
+    if (!admin) {
+      throw new Error('pause requires options.sourceAccount as admin');
     }
-    return this.identityInvoker;
+    await this.invoker.call('pause', [address(admin)], options);
+  }
+
+  /**
+   * Unpause the contract (admin only)
+   */
+  async unpause(options?: ContractInvokeOptions): Promise<void> {
+    const admin = options?.sourceAccount;
+    if (!admin) {
+      throw new Error('unpause requires options.sourceAccount as admin');
+    }
+    await this.invoker.call('unpause', [address(admin)], options);
   }
 }
 
-/**
- * Peer-only entrypoints authorize a contract address, never an account. Fail
- * fast with an explicit message instead of submitting a transaction that can
- * only end in `Unauthorized`.
- */
 function assertContractCaller(method: string, caller: string): void {
-  if (!/^C[A-Z2-7]{55}$/.test(caller)) {
-    throw new Error(
-      `${method} is a peer-only entrypoint: caller must be a contract address (C...), received ${caller}`
-    );
+  if (!caller) {
+    throw new Error(`${method} requires a contract caller address`);
   }
 }
 
-function decodeOptional(value: unknown): string | null {
-  return value === null || value === undefined ? null : String(value);
-}
-
-function decodeIds(value: unknown): bigint[] {
-  return (value as unknown[]).map((id) => BigInt(String(id)));
-}
-
-function decodeDriverProfile(value: unknown): DeliveryTypes.DeliveryDriverProfile {
-  const record = value as Record<string, unknown>;
-  return {
-    address: String(record.address),
-    deliveriesCompleted: Number(record.deliveries_completed),
-    reputationScore: Number(record.reputation_score),
-    registeredAt: Number(record.registered_at),
-    kycVerified: Boolean(record.kyc_verified),
-    status: String(record.status) as DeliveryTypes.DeliveryDriverProfile['status'],
-  };
-}
-
-function decodeCombinedState(value: unknown): DeliveryTypes.CombinedDeliveryState {
-  if (!Array.isArray(value) || value.length !== 3) {
-    throw new TypeError('Invalid combined delivery state returned by contract');
-  }
-  const [delivery, escrow, isSynchronized] = value;
-  return {
-    delivery: decodeDelivery(delivery),
-    escrow: escrow === null || escrow === undefined ? undefined : decodeDeliveryEscrow(escrow),
-    isSynchronized: Boolean(isSynchronized),
-  };
-}
-
-function decodeDeliveryEscrow(value: unknown): DeliveryTypes.DeliveryEscrowState {
-  const record = value as Record<string, unknown>;
-  return {
-    deliveryId: BigInt(String(record.delivery_id)),
-    sender: String(record.sender),
-    recipient: String(record.recipient),
-    driver: String(record.driver),
-    token: String(record.token),
-    amount: BigInt(String(record.amount)),
-    status: String(record.status) as DeliveryTypes.DeliveryEscrowState['status'],
-    createdAt: Number(record.created_at),
-    expiresAt: record.expires_at == null ? undefined : Number(record.expires_at),
-    disputedBy: record.disputed_by == null ? undefined : String(record.disputed_by),
-    disputedAt: record.disputed_at == null ? undefined : Number(record.disputed_at),
-    holdbackStartedAt: record.holdback_started_at == null
-      ? undefined
-      : Number(record.holdback_started_at),
-    fleetId: record.fleet_id == null ? undefined : BigInt(String(record.fleet_id)),
-  };
-}
-
-function decodeDeliveryPage(value: unknown): DeliveryTypes.DeliveryPage {
-  const record = value as Record<string, unknown>;
-  const items = (record.items as unknown[]) ?? [];
-  return {
-    items: items.map((item) => decodeDelivery(item)),
-    total: Number(record.total),
-    offset: Number(record.offset),
-    limit: Number(record.limit),
-  };
-}
-
-function decodeDelivery(value: unknown): DeliveryTypes.DeliveryRecord {
-  const record = value as Record<string, unknown>;
-  const metadata = record.metadata as Record<string, unknown>;
-  const cargo = metadata.cargo_description as Record<string, unknown>;
-  return {
-    deliveryId: BigInt(String(record.delivery_id)), sender: String(record.sender), recipient: String(record.recipient),
-    driver: record.driver === null ? undefined : String(record.driver), status: record.status as DeliveryTypes.DeliveryRecord['status'],
-    metadata: {
-      pickupLocation: String(metadata.origin),
-      dropoffLocation: String(metadata.destination),
-      cargoDescription: {
-        weightGrams: Number(cargo.weight_grams),
-        category: String(cargo.category) as DeliveryTypes.CargoCategory,
-        fragile: Boolean(cargo.fragile),
-      },
-      deliveryId: BigInt(String(metadata.delivery_id)),
-      createdAt: Number(metadata.created_at),
-      estimatedDelivery: Number(metadata.estimated_delivery),
-    }, createdAt: Number(record.created_at), deliveredAt: record.delivered_at === null ? undefined : Number(record.delivered_at),
-    transitStartedAt: record.transit_started_at === null ? undefined : Number(record.transit_started_at),
-  };
-}
-
-function encodeDeliveryMetadata(
-  deliveryId: bigint,
-  metadata: DeliveryTypes.DeliveryMetadata
-) {
-  const now = Math.floor(Date.now() / 1000);
-  const cargo = metadata.cargoDescription;
+function encodeDeliveryMetadata(deliveryId: bigint, metadata: DeliveryTypes.DeliveryMetadata): unknown {
   return map([
     ['delivery_id', u64(deliveryId)],
-    ['origin', string(metadata.pickupLocation)],
-    ['destination', string(metadata.dropoffLocation)],
-    ['cargo_description', map([
-      ['weight_grams', u32(cargo?.weightGrams ?? 1)],
-      ['category', symbol(cargo?.category ?? DeliveryTypes.CargoCategory.General)],
-      ['fragile', bool(cargo?.fragile ?? false)],
-    ])],
-    ['created_at', u64(metadata.createdAt ?? now)],
-    ['estimated_delivery', u64(metadata.estimatedDelivery ?? now + (metadata.estimatedDistance ?? 0))],
+    ['sender', address(metadata.sender)],
+    ['recipient', address(metadata.recipient)],
+    ['driver', metadata.driver ? address(metadata.driver) : null],
+    ['status', symbol(metadata.status)],
+    ['created_at', u64(metadata.createdAt)],
+    ['updated_at', u64(metadata.updatedAt)],
+    ['notes', string(metadata.notes ?? '')],
+    ['verified', bool(metadata.verified ?? false)],
   ]);
+}
+
+function decodeIds(result: unknown): bigint[] {
+  if (!Array.isArray(result)) {
+    return [];
+  }
+  return result.map((id) => BigInt(String(id)));
+}
+
+function decodeOptional(result: unknown): string | null {
+  if (result === null || result === undefined) {
+    return null;
+  }
+  return String(result);
+}
+
+function decodeDelivery(result: unknown): DeliveryTypes.DeliveryRecord {
+  const record = result as Record<string, unknown>;
+  return {
+    deliveryId: BigInt(String(record.delivery_id ?? record.deliveryId ?? 0)),
+    sender: String(record.sender ?? ''),
+    recipient: String(record.recipient ?? ''),
+    driver: record.driver ? String(record.driver) : null,
+    status: String(record.status ?? 'Pending') as DeliveryTypes.DeliveryStatus,
+    createdAt: BigInt(String(record.created_at ?? record.createdAt ?? 0)),
+    updatedAt: BigInt(String(record.updated_at ?? record.updatedAt ?? 0)),
+    notes: String(record.notes ?? ''),
+    verified: Boolean(record.verified ?? false),
+  };
 }
