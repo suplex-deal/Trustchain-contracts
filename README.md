@@ -419,3 +419,6 @@ Built with ❤️ by the Trustchain Team | Powered by Stellar Soroban
 
 <!-- handsoff-issue-231 -->
 - #231: Pass the five-argument penalty signature in administrative holdback refunds
+
+<!-- handsoff-issue-232 -->
+- #232: Emit the escrow peer-update topic when confirming a delivery escrow rotation
