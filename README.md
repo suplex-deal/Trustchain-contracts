@@ -422,3 +422,6 @@ Built with ❤️ by the Trustchain Team | Powered by Stellar Soroban
 
 <!-- handsoff-issue-232 -->
 - #232: Emit the escrow peer-update topic when confirming a delivery escrow rotation
+
+<!-- handsoff-issue-233 -->
+- #233: Unify the delivery cancellation event payload across sender and expiry paths
