@@ -419,3 +419,6 @@ Built with ❤️ by the Trustchain Team | Powered by Stellar Soroban
 
 <!-- handsoff-issue-238 -->
 - #238: Reject self-referential and duplicate peer addresses in delivery peer setters
+
+<!-- handsoff-issue-239 -->
+- #239: Allow pre-transit driver reassignment when an assigned driver cannot proceed
