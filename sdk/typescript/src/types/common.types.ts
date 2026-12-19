@@ -97,6 +97,15 @@ export interface EscrowRecord {
    * `release_expired_holdback` becomes available.
    */
   holdbackStartedAt?: number;
+  /**
+   * Snapshotted holdback release deadline (`holdback_deadline: Option<u64>`),
+   * set when the escrow enters the `Holdback` state.
+   */
+  holdbackDeadline?: number | bigint;
+  /**
+   * Fee rate in basis points locked at escrow creation (`locked_fee_bps: u32`).
+   */
+  lockedFeeBps: number;
 }
 
 export interface PartyAddresses {

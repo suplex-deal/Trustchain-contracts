@@ -105,4 +105,45 @@ describe('SDK type parity with contracts/shared_types', () => {
       'status',
     ]);
   });
+
+  // Issue #293 — EscrowRecord must decode all fifteen contract fields.
+  test('EscrowRecord matches every field defined by the contract', () => {
+    const fields = extractBlock(src, 'struct', 'EscrowRecord')
+      .split('\n')
+      .map((line) => line.trim().replace(/^pub\s+/, ''))
+      .filter((line) => /^[a-z_]+:/.test(line))
+      .map((line) => line.split(':')[0].trim());
+    expect(fields).toEqual([
+      'delivery_id',
+      'sender',
+      'recipient',
+      'driver',
+      'token',
+      'amount',
+      'status',
+      'created_at',
+      'expires_at',
+      'disputed_by',
+      'disputed_at',
+      'fleet_id',
+      'holdback_started_at',
+      'holdback_deadline',
+      'locked_fee_bps',
+    ]);
+  });
+
+  test('SDK EscrowRecord and DeliveryEscrowState expose holdbackDeadline and lockedFeeBps', () => {
+    const commonTypesPath = path.resolve(__dirname, '../types/common.types.ts');
+    const deliveryTypesPath = path.resolve(__dirname, '../types/delivery.types.ts');
+    const commonTypes = fs.readFileSync(commonTypesPath, 'utf8');
+    const deliveryTypes = fs.readFileSync(deliveryTypesPath, 'utf8');
+
+    const escrowRecordBlock = extractBlock(commonTypes, 'interface', 'EscrowRecord');
+    expect(escrowRecordBlock).toMatch(/holdbackDeadline\??\s*:/);
+    expect(escrowRecordBlock).toMatch(/lockedFeeBps\s*:/);
+
+    const deliveryEscrowStateBlock = extractBlock(deliveryTypes, 'interface', 'DeliveryEscrowState');
+    expect(deliveryEscrowStateBlock).toMatch(/holdbackDeadline\??\s*:/);
+    expect(deliveryEscrowStateBlock).toMatch(/lockedFeeBps\s*:/);
+  });
 });

@@ -70,6 +70,19 @@ export interface CreateDeliveryParams {
   metadata: DeliveryMetadata;
 }
 
+export interface CreateDeliveriesBatchParams {
+  sender: string;
+  recipient: string;
+  deliveries: Array<{
+    metadata: DeliveryMetadata;
+  }>;
+}
+
+export interface SetRequireKycParams {
+  admin: string;
+  required: boolean;
+}
+
 export enum CargoCategory {
   Documents = 'Documents',
   Electronics = 'Electronics',
@@ -184,6 +197,8 @@ export interface DeliveryEscrowState {
   disputedBy?: string;
   disputedAt?: number;
   holdbackStartedAt?: number;
+  holdbackDeadline?: number | bigint;
+  lockedFeeBps: number;
   fleetId?: bigint;
 }
 
@@ -217,6 +232,6 @@ export interface DeliveryInTransitEvent {
 
 export interface DeliveryCancelledEvent {
   deliveryId: bigint;
-  reason?: string;
-  timestamp: number;
+  sender: string;
+  refundAmount: bigint;
 }

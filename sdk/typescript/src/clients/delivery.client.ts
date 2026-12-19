@@ -636,3 +636,34 @@ function decodeDelivery(result: unknown): DeliveryTypes.DeliveryRecord {
     verified: Boolean(record.verified ?? false),
   };
 }
+
+function decodeDeliveryEscrow(result: unknown): DeliveryTypes.DeliveryEscrowState {
+  const record = (result ?? {}) as Record<string, unknown>;
+  const rawHoldbackDeadline = record.holdback_deadline ?? record.holdbackDeadline;
+  const holdbackDeadline =
+    rawHoldbackDeadline === null || rawHoldbackDeadline === undefined
+      ? undefined
+      : typeof rawHoldbackDeadline === 'bigint'
+        ? rawHoldbackDeadline
+        : Number(rawHoldbackDeadline);
+  return {
+    escrowId: BigInt(String(record.escrow_id ?? record.escrowId ?? 0)),
+    deliveryId: BigInt(String(record.delivery_id ?? record.deliveryId ?? 0)),
+    sender: String(record.sender ?? ''),
+    recipient: String(record.recipient ?? ''),
+    amount: BigInt(String(record.amount ?? 0)),
+    status: String(record.status ?? 'Pending') as DeliveryTypes.EscrowStatus,
+    createdAt: BigInt(String(record.created_at ?? record.createdAt ?? 0)),
+    expiresAt: BigInt(String(record.expires_at ?? record.expiresAt ?? 0)),
+    releasedAt:
+      record.released_at ?? record.releasedAt
+        ? BigInt(String(record.released_at ?? record.releasedAt))
+        : undefined,
+    refundedAt:
+      record.refunded_at ?? record.refundedAt
+        ? BigInt(String(record.refunded_at ?? record.refundedAt))
+        : undefined,
+    holdbackDeadline,
+    lockedFeeBps: Number(record.locked_fee_bps ?? record.lockedFeeBps ?? 0),
+  };
+}

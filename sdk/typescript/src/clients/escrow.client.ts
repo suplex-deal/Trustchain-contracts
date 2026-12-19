@@ -594,4 +594,52 @@ function decodeOptionalAddress(value: unknown): string | null {
   return value === null || value === undefined ? null : String(value);
 }
 
-/* … truncated 252 chars — edit only what you need near the top … */
+function readField(record: Record<string, unknown>, snake: string, camel: string): unknown {
+  if (snake in record) return record[snake];
+  if (camel in record) return record[camel];
+  return undefined;
+}
+
+function decodeOptionalNumber(value: unknown): number | undefined {
+  if (value === null || value === undefined) return undefined;
+  return Number(value);
+}
+
+function decodeOptionalBigInt(value: unknown): bigint | undefined {
+  if (value === null || value === undefined) return undefined;
+  return BigInt(String(value));
+}
+
+function decodeOptionalString(value: unknown): string | undefined {
+  if (value === null || value === undefined) return undefined;
+  return String(value);
+}
+
+function decodeEscrow(raw: unknown): EscrowRecord {
+  const record = (raw ?? {}) as Record<string, unknown>;
+  const holdbackDeadlineRaw = readField(record, 'holdback_deadline', 'holdbackDeadline');
+  const holdbackDeadline =
+    holdbackDeadlineRaw === null || holdbackDeadlineRaw === undefined
+      ? undefined
+      : typeof holdbackDeadlineRaw === 'bigint'
+        ? holdbackDeadlineRaw
+        : Number(holdbackDeadlineRaw);
+
+  return {
+    deliveryId: BigInt(String(readField(record, 'delivery_id', 'deliveryId'))),
+    sender: String(readField(record, 'sender', 'sender')),
+    recipient: String(readField(record, 'recipient', 'recipient')),
+    driver: String(readField(record, 'driver', 'driver')),
+    token: String(readField(record, 'token', 'token')),
+    amount: BigInt(String(readField(record, 'amount', 'amount'))),
+    status: readField(record, 'status', 'status') as EscrowRecord['status'],
+    createdAt: Number(readField(record, 'created_at', 'createdAt')),
+    expiresAt: decodeOptionalNumber(readField(record, 'expires_at', 'expiresAt')),
+    disputedBy: decodeOptionalString(readField(record, 'disputed_by', 'disputedBy')),
+    disputedAt: decodeOptionalNumber(readField(record, 'disputed_at', 'disputedAt')),
+    fleetId: decodeOptionalBigInt(readField(record, 'fleet_id', 'fleetId')),
+    holdbackStartedAt: decodeOptionalNumber(readField(record, 'holdback_started_at', 'holdbackStartedAt')),
+    holdbackDeadline,
+    lockedFeeBps: Number(readField(record, 'locked_fee_bps', 'lockedFeeBps') ?? 0),
+  };
+}
