@@ -188,6 +188,7 @@ export const ErrorCodes = {
   InsufficientFunds: 6,
   DuplicateDelivery: 8,
   ProviderNotFound: 9,
+  InvalidAddress: 10,
   ProtocolPaused: 11,
   LimitExceeded: 12,
   TimelockNotElapsed: 13,
@@ -197,7 +198,10 @@ export const ErrorCodes = {
 
 export interface ContractInvokeOptions {
   networkPassphrase?: string;
+  /** Preferred Soroban RPC URL. */
   serverUrl?: string;
+  /** Alias accepted for backward compatibility; `serverUrl` takes precedence. */
+  rpcUrl?: string;
   /** RPC request timeout in milliseconds. */
   timeout?: number;
   timeoutSeconds?: number;

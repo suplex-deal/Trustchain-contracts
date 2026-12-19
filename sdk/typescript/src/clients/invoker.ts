@@ -339,7 +339,16 @@ export class ContractInvoker {
         server,
         accountId,
         networkPassphrase,
-      
+        simulation.transactionData,
+        expiringKeys,
+        config
+      );
+      transaction = await buildTransaction();
+      simulation = await server.simulateTransaction(transaction);
+      if (SorobanRpc.Api.isSimulationError(simulation)) {
+        throw new Error(formatSorobanError('Soroban simulation failed', simulation.error));
+      }
+    }
 
     const prepared = SorobanRpc.assembleTransaction(transaction, simulation).build();
     prepared.sign(config.signer);
@@ -354,6 +363,12 @@ export class ContractInvoker {
     }
     if (submitted.status === 'PENDING') {
       return this.waitForResult(server, submitted.hash, config);
+    }
+    if (submitted.status === 'DUPLICATE') {
+      return this.waitForResult(server, submitted.hash, config);
+    }
+    if (submitted.status === 'TRY_AGAIN_LATER') {
+      throw new Error(formatSorobanError('Soroban submission was not accepted', 'TRY_AGAIN_LATER'));
     }
     return undefined;
   }
@@ -383,3 +398,127 @@ export class ContractInvoker {
     const ledgerEntries = await server.getLedgerEntries(...candidates);
     return findExpiringPersistentKeys(ledgerEntries.entries, ledgerEntries.latestLedger, threshold);
   }
+
+  private async extendFootprintTtl(
+    server: SorobanRpc.Server,
+    accountId: string,
+    networkPassphrase: string,
+    transactionData: SorobanDataBuilder,
+    keys: xdr.LedgerKey[],
+    config: ContractInvokeOptions
+  ): Promise<void> {
+    const extendTo = config.ttlExtendToLedgers ?? DEFAULT_TTL_EXTEND_TO_LEDGERS;
+    const account = await server.getAccount(accountId);
+    const ttlTransaction = new TransactionBuilder(account, {
+      fee: config.fee ?? '100000',
+      networkPassphrase,
+    })
+      .setTimeout(config.timeoutSeconds ?? 30)
+      .addOperation(Operation.extendFootprintTtl({ extendTo }))
+      .setSorobanData(
+        new SorobanDataBuilder(transactionData.build())
+          .setFootprint(keys, [])
+          .build()
+      )
+      .build();
+    if (!config.signer) {
+      throw new Error(formatSorobanError('Missing signer', 'a signer is required to extend TTL'));
+    }
+    ttlTransaction.sign(config.signer);
+    const submitted = await server.sendTransaction(ttlTransaction);
+    if (submitted.status === 'ERROR') {
+      throw new Error(
+        formatSorobanError(
+          'TTL extension submission failed',
+          submitted.errorResult?.toString() ?? 'unknown error'
+        )
+      );
+    }
+    if (submitted.status === 'PENDING' || submitted.status === 'DUPLICATE') {
+      await this.waitForResult(server, submitted.hash, config);
+    }
+  }
+
+  private async waitForResult(
+    server: SorobanRpc.Server,
+    hash: string,
+    config: ContractInvokeOptions
+  ): Promise<unknown> {
+    const initialDelay = config.pollingIntervalMs ?? 1000;
+    const maxDelay = config.pollingMaxIntervalMs ?? 10_000;
+    const timeout = config.pollingTimeoutMs ?? 300_000;
+    if (!Number.isFinite(initialDelay) || initialDelay <= 0) {
+      throw new RangeError('pollingIntervalMs must be a positive number');
+    }
+    if (!Number.isFinite(maxDelay) || maxDelay < initialDelay) {
+      throw new RangeError('pollingMaxIntervalMs must be greater than or equal to pollingIntervalMs');
+    }
+    if (!Number.isFinite(timeout) || timeout <= 0) {
+      throw new RangeError('pollingTimeoutMs must be a positive number');
+    }
+
+    const deadline = Date.now() + timeout;
+    let interval = initialDelay;
+    for (;;) {
+      if (config.signal?.aborted) {
+        throw abortError(hash);
+      }
+      if (Date.now() >= deadline) {
+        throw new TransactionObservationError(`Timed out waiting for Soroban transaction: ${hash}`, {
+          hash,
+          status: 'timeout',
+          resultUnknown: true,
+        });
+      }
+      const remaining = deadline - Date.now();
+      const result = await awaitPollResult(
+        server.getTransaction(hash),
+        remaining,
+        `Timed out waiting for Soroban transaction: ${hash}`,
+        config.signal,
+        hash
+      );
+      if (result.status === 'SUCCESS') {
+        return result.returnValue ? native(result.returnValue) : undefined;
+      }
+      if (result.status === 'FAILED') {
+        const errorCodes = (result as any).diagnosticEventsXdr?.flatMap(({ event }: any) => {
+          const value = event.body().value().data();
+          return value?.type?.() === 'scvError' && value.error?.type?.() === 'sceContract'
+            ? [value.error().contractCode()]
+            : [];
+        });
+        const failure = errorCodes?.length
+          ? `Error(Contract, #${errorCodes.join(', #')})`
+          : hash;
+        throw new Error(formatSorobanError('Soroban transaction failed', failure));
+      }
+      const remainingAfterPoll = deadline - Date.now();
+      if (remainingAfterPoll <= 0) {
+        throw new TransactionObservationError(`Timed out waiting for Soroban transaction: ${hash}`, {
+          hash,
+          status: 'timeout',
+          resultUnknown: true,
+        });
+      }
+      await delay(Math.min(interval, remainingAfterPoll), config.signal, hash);
+      interval = Math.min(interval * 2, maxDelay);
+    }
+  }
+
+  private server(config: ContractInvokeOptions): SorobanRpc.Server {
+    const rpcUrl = config.serverUrl ?? (config as any).rpcUrl;
+    const url = this.require(rpcUrl, 'serverUrl');
+    return new SorobanRpc.Server(url, {
+      allowHttp: url.startsWith('http://'),
+      ...(config.timeout === undefined ? {} : { timeout: config.timeout }),
+    });
+  }
+
+  private require<T>(value: T | undefined, name: string): T {
+    if (value === undefined) {
+      throw new Error(`Missing required option: ${name}`);
+    }
+    return value;
+  }
+}

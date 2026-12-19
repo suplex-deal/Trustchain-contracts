@@ -26,6 +26,7 @@ pub enum DataKey {
     PendingDeliveryContract,
     DisputeContract,
     EscrowContract,
+    PendingEscrowContract,
     ReputationConfig,
     /// Marks a `(driver, delivery_id)` pair as already credited so a delivery
     /// can only ever award reputation once (Issue #118).
@@ -63,16 +64,25 @@ const DEFAULT_HEAVY_CARGO_POINTS: u32 = 3;
 const DEFAULT_FRAGILE_POINTS: u32 = 2;
 
 fn require_escrow_not_paused(env: &Env) {
-    let delivery_contract: Address = env
+    let escrow_contract: Address = if let Some(escrow) = env
         .storage()
         .instance()
-        .get(&DataKey::DeliveryContract)
-        .unwrap_or_else(|| panic_with_error!(env, TrustchainError::NotInitialized));
-    let escrow_contract: Address = env.invoke_contract(
-        &delivery_contract,
-        &soroban_sdk::Symbol::new(env, "get_escrow_contract"),
-        soroban_sdk::vec![env],
-    );
+        .get::<_, Address>(&DataKey::EscrowContract)
+    {
+        escrow
+    } else {
+        let delivery_contract: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::DeliveryContract)
+            .unwrap_or_else(|| panic_with_error!(env, TrustchainError::NotInitialized));
+        env.invoke_contract(
+            &delivery_contract,
+            &soroban_sdk::Symbol::new(env, "get_escrow_contract"),
+            soroban_sdk::vec![env],
+        )
+    };
+
     let paused: bool = env.invoke_contract(
         &escrow_contract,
         &soroban_sdk::Symbol::new(env, "is_paused"),
@@ -379,6 +389,71 @@ impl IdentityReputationContract {
             .unwrap_or_else(|| panic_with_error!(&env, TrustchainError::NotInitialized))
     }
 
+    /// Propose an escrow contract address. The address takes effect only
+    /// after the three-day review period and a separate confirmation.
+    #[allow(deprecated)] // events().publish() is deprecated in SDK 27.0.0 but still functional; tracked in SOROBAN_SDK_27_MIGRATION.md#event-system-migration (Issue #114)
+    pub fn set_escrow_contract(env: Env, admin: Address, escrow_contract: Address) {
+        admin.require_auth();
+        if !is_admin(&env, &admin) {
+            panic_with_error!(&env, TrustchainError::Unauthorized);
+        }
+        let activates_at = env
+            .ledger()
+            .timestamp()
+            .saturating_add(shared_types::PEER_CONTRACT_CHANGE_TIMELOCK_SECONDS);
+        env.storage().instance().set(
+            &DataKey::PendingEscrowContract,
+            &PendingPeerContractChange {
+                address: escrow_contract.clone(),
+                proposed_by: admin.clone(),
+                activates_at,
+            },
+        );
+        env.storage().instance().extend_ttl(
+            ttl::LEDGER_TTL_THRESHOLD,
+            ttl::LEDGER_TTL_EXTEND_TO,
+        );
+        env.events().publish(
+            (soroban_sdk::Symbol::new(&env, "escrow_contract_proposed"),),
+            (admin, escrow_contract, activates_at),
+        );
+    }
+
+    /// Activate the pending escrow contract once its timelock has elapsed.
+    #[allow(deprecated)] // events().publish() is deprecated in SDK 27.0.0 but still functional; tracked in SOROBAN_SDK_27_MIGRATION.md#event-system-migration (Issue #114)
+    pub fn confirm_escrow_contract(env: Env) {
+        let pending: PendingPeerContractChange = env
+            .storage()
+            .instance()
+            .get(&DataKey::PendingEscrowContract)
+            .unwrap_or_else(|| panic_with_error!(&env, TrustchainError::NoPendingContractChange));
+        if env.ledger().timestamp() < pending.activates_at {
+            panic_with_error!(&env, TrustchainError::ContractChangeTimelockNotElapsed);
+        }
+        env.storage()
+            .instance()
+            .set(&DataKey::EscrowContract, &pending.address);
+        env.storage()
+            .instance()
+            .remove(&DataKey::PendingEscrowContract);
+        env.storage().instance().extend_ttl(
+            ttl::LEDGER_TTL_THRESHOLD,
+            ttl::LEDGER_TTL_EXTEND_TO,
+        );
+        env.events().publish(
+            (soroban_sdk::Symbol::new(&env, "escrow_contract_updated"),),
+            (pending.proposed_by, pending.address),
+        );
+    }
+
+    pub fn get_pending_escrow_contract(env: Env) -> Option<PendingPeerContractChange> {
+        env.storage().instance().get(&DataKey::PendingEscrowContract)
+    }
+
+    pub fn get_escrow_contract(env: Env) -> Option<Address> {
+        env.storage().instance().get(&DataKey::EscrowContract)
+    }
+
     pub fn is_authorized_contract(env: Env, contract_addr: Address) -> bool {
         let key = DataKey::AuthorizedContract(contract_addr);
         // Read-only check: TTL extension is intentionally omitted here.
@@ -648,7 +723,14 @@ impl IdentityReputationContract {
         let new_score = reputation_up(old_score, points);
         let applied_delta = new_score.saturating_sub(old_score);
         profile.reputation_score = new_score;
-        profile.deliveries_completed += 1;
+        if profile.deliveries_completed == u32::MAX {
+            env.events().publish(
+                (soroban_sdk::Symbol::new(&env, "driver_deliveries_capped"),),
+                (driver.clone(), profile.deliveries_completed),
+            );
+        } else {
+            profile.deliveries_completed = profile.deliveries_completed.saturating_add(1);
+        }
 
         env.storage().persistent().set(&key, &profile);
         env.storage().persistent().extend_ttl(

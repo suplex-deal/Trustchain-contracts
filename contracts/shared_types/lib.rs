@@ -26,6 +26,10 @@ pub enum TrustchainError {
     DuplicateDelivery = 8,
     /// Provider or driver record could not be found.
     ProviderNotFound = 9,
+    /// An address supplied to an initialization or configuration entry point
+    /// is invalid for its role (e.g. it duplicates another required address,
+    /// or points back at the contract being initialized).
+    InvalidAddress = 10,
     /// Protocol is paused and fund movements are halted.
     ProtocolPaused = 11,
     /// Requested operation would exceed a fixed capacity/growth limit
@@ -782,6 +786,10 @@ pub struct ReputationIncreasedEvent {
     pub delivery_id: u64,
     /// Points added to the driver's reputation score.
     pub points: u32,
+    /// The actual score delta applied after clamping.
+    pub applied_delta: u32,
+    /// Driver's reputation score after the increase.
+    pub new_score: u32,
 }
 
 #[contracttype]
@@ -814,6 +822,10 @@ pub struct ReputationAwardedEvent {
     pub driver: Address,
     /// Points added to the driver's reputation score (post-cap value may be lower).
     pub points: u32,
+    /// The actual score delta applied after clamping.
+    pub applied_delta: u32,
+    /// Driver's reputation score after the award.
+    pub new_score: u32,
 }
 
 #[contracttype]
@@ -1257,6 +1269,11 @@ mod test {
     #[test]
     fn provider_not_found_has_expected_discriminant() {
         assert_eq!(TrustchainError::ProviderNotFound as u32, 9);
+    }
+
+    #[test]
+    fn invalid_address_has_expected_discriminant() {
+        assert_eq!(TrustchainError::InvalidAddress as u32, 10);
     }
 
     #[test]

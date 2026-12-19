@@ -1623,3 +1623,126 @@ fn test_extend_driver_profile_ttl_rejects_unregistered_driver() {
         _ => panic!("Expected TrustchainError::ProviderNotFound"),
     }
 }
+
+
+#[test]
+fn test_set_and_confirm_escrow_contract_direct_pause_check() {
+    let env = Env::default();
+    env.mock_all_auths_allowing_non_root_auth();
+
+    let escrow_id = env.register(escrow_contract::EscrowContract, ());
+    let delivery_id = env.register(delivery_contract::DeliveryContract, ());
+    let identity_id = env.register(IdentityReputationContract, ());
+    let admin = Address::generate(&env);
+    let token_admin = Address::generate(&env);
+    let token = env
+        .register_stellar_asset_contract_v2(token_admin)
+        .address();
+
+    let escrow_client = escrow_contract::EscrowContractClient::new(&env, &escrow_id);
+    escrow_client.init(&admin, &token, &0);
+    delivery_contract::DeliveryContractClient::new(&env, &delivery_id).init(&admin, &escrow_id);
+
+    let client = IdentityReputationContractClient::new(&env, &identity_id);
+    let dispute_contract = Address::generate(&env);
+    client.init(&admin, &delivery_id, &dispute_contract);
+
+    // Propose + confirm escrow contract (timelocked).
+    client.set_escrow_contract(&admin, &escrow_id);
+    let pending = client.get_pending_escrow_contract().unwrap();
+    assert_eq!(pending.address, escrow_id);
+    env.ledger().with_mut(|li| {
+        li.timestamp = pending.activates_at;
+    });
+    client.confirm_escrow_contract();
+    assert_eq!(client.get_escrow_contract(), Some(escrow_id.clone()));
+
+    // Pause escrow; reputation writes must fail via direct escrow check.
+    escrow_client.set_paused(&admin, &true);
+    let driver = Address::generate(&env);
+    client.register_driver(&driver);
+    let err = client
+        .try_award_reputation(&dispute_contract, &driver, &5u32)
+        .unwrap_err()
+        .unwrap();
+    assert_eq!(err, TrustchainError::ProtocolPaused.into());
+}
+
+#[test]
+fn test_pause_check_falls_back_to_delivery_when_escrow_not_wired() {
+    let env = Env::default();
+    env.mock_all_auths_allowing_non_root_auth();
+
+    let escrow_id = env.register(escrow_contract::EscrowContract, ());
+    let delivery_id = env.register(delivery_contract::DeliveryContract, ());
+    let identity_id = env.register(IdentityReputationContract, ());
+    let admin = Address::generate(&env);
+    let token_admin = Address::generate(&env);
+    let token = env
+        .register_stellar_asset_contract_v2(token_admin)
+        .address();
+
+    let escrow_client = escrow_contract::EscrowContractClient::new(&env, &escrow_id);
+    escrow_client.init(&admin, &token, &0);
+    delivery_contract::DeliveryContractClient::new(&env, &delivery_id).init(&admin, &escrow_id);
+
+    let client = IdentityReputationContractClient::new(&env, &identity_id);
+    let dispute_contract = Address::generate(&env);
+    client.init(&admin, &delivery_id, &dispute_contract);
+
+    // No escrow contract wired on identity; fallback uses delivery->escrow.
+    assert_eq!(client.get_escrow_contract(), None);
+    escrow_client.set_paused(&admin, &true);
+    let driver = Address::generate(&env);
+    client.register_driver(&driver);
+    let err = client
+        .try_increase_reputation(&dispute_contract, &driver, &1u64, &1000u32, &false)
+        .unwrap_err()
+        .unwrap();
+    assert_eq!(err, TrustchainError::ProtocolPaused.into());
+}
+
+#[test]
+fn test_increase_reputation_saturates_deliveries_completed_at_u32_max() {
+    let (env, admin, client, delivery_contract, _dispute) = setup_wired();
+    let driver = Address::generate(&env);
+    client.register_driver(&driver);
+
+    // Force the counter to the boundary directly in storage.
+    let key = DataKey::DriverProfile(driver.clone());
+    env.as_contract(&client.address, || {
+        let mut profile: DriverProfile = env
+            .storage()
+            .persistent()
+            .get(&key)
+            .expect("profile must exist");
+        profile.deliveries_completed = u32::MAX;
+        env.storage().persistent().set(&key, &profile);
+    });
+
+    let before = client.get_driver_profile(&driver);
+    assert_eq!(before.deliveries_completed, u32::MAX);
+
+    client.increase_reputation(&delivery_contract, &driver, &99u64, &1000u32, &false);
+
+    let after = client.get_driver_profile(&driver);
+    assert_eq!(after.deliveries_completed, u32::MAX);
+    assert!(after.reputation_score >= before.reputation_score);
+
+    // Confirm cap event was emitted.
+    let events = env.events().all();
+    let mut saw_cap = false;
+    for raw in events.events().iter() {
+        let xdr::ContractEventBody::V0(body) = raw.body;
+        let mut topics = soroban_sdk::Vec::new(&env);
+        for topic in body.topics.iter() {
+            topics.push_back(Val::try_from_val(&env, topic).expect("decode topic"));
+        }
+        let topic0: Symbol = Symbol::try_from_val(&env, &topics.get(0).unwrap()).unwrap();
+        if topic0 == Symbol::new(&env, "driver_deliveries_capped") {
+            saw_cap = true;
+            break;
+        }
+    }
+    assert!(saw_cap, "driver_deliveries_capped event not found");
+}

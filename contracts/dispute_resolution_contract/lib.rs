@@ -286,7 +286,7 @@ impl DisputeResolutionContract {
             &key,
             &PendingResolution {
                 approver: caller.clone(),
-                verdict,
+                verdict: verdict.clone(),
             },
         );
         env.storage().persistent().extend_ttl(
@@ -748,7 +748,7 @@ impl DisputeResolutionContract {
             .extend_ttl(ttl::LEDGER_TTL_THRESHOLD, ttl::LEDGER_TTL_EXTEND_TO);
         env.events().publish(
             (Symbol::new(&env, "delivery_contract_set"),),
-            (caller, escrow_contract),
+            (pending.proposed_by, pending.address),
         );
     }
 
@@ -812,8 +812,8 @@ impl DisputeResolutionContract {
             .instance()
             .extend_ttl(ttl::LEDGER_TTL_THRESHOLD, ttl::LEDGER_TTL_EXTEND_TO);
         env.events().publish(
-            (Symbol::new(&env, "escrow_contract_change_proposed"),),
-            (caller, escrow_contract, activates_at),
+            (Symbol::new(&env, "escrow_contract_updated"),),
+            (pending.proposed_by, pending.address),
         );
     }
 
@@ -1684,7 +1684,7 @@ impl DisputeResolutionContract {
                         &env,
                         env.current_contract_address().into_val(&env),
                         driver.clone().into_val(&env),
-                        DEFAULT_DISPUTE_REPUTATION_SPLIT_PENALTY.into_val(&env),
+                        split_penalty.into_val(&env),
                         u64::from(delivery_id).into_val(&env),
                         DISPUTE_REASON_SPLIT.into_val(&env),
                     ],
