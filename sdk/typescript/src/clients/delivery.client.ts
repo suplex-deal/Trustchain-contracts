@@ -9,8 +9,10 @@ import { ContractInvoker, address, bool, map, string, symbol, u32, u64 } from '.
 export class DeliveryClient {
   private readonly invoker: ContractInvoker;
   private identityInvoker?: ContractInvoker;
+  private readonly defaultOptions: ContractInvokeOptions;
 
   constructor(contractId: string, options: ContractInvokeOptions = {}) {
+    this.defaultOptions = { ...options };
     this.invoker = new ContractInvoker(contractId, options);
     if (options.identityContractId) {
       this.identityInvoker = new ContractInvoker(options.identityContractId, options);
@@ -18,23 +20,87 @@ export class DeliveryClient {
   }
 
   /**
-   * Initialize the delivery contract with escrow and identity contract addresses
+   * Resolve the effective source account for admin operations using the same
+   * defaults-and-overrides model as ContractInvoker: per-call options take
+   * precedence over constructor defaults.
+   */
+  private resolveAdminSourceAccount(options?: ContractInvokeOptions): string {
+    const sourceAccount = options?.sourceAccount ?? this.defaultOptions.sourceAccount;
+    if (!sourceAccount) {
+      throw new Error('Admin operation requires a sourceAccount (constructor default or options.sourceAccount)');
+    }
+    return sourceAccount;
+  }
+
+  /**
+   * Initialize the delivery contract with escrow and identity contract addresses.
+   *
+   * Initialization and integration configuration are submitted as two separate
+   * transactions. This method is resumable: it queries the current contract
+   * state first so that a retry after a partial failure (e.g. the second
+   * transaction failing) does not re-invoke `init` and hit `AlreadyInitialized`.
    */
   async init(
     escrowContractId: string,
     identityContractId: string,
     options?: ContractInvokeOptions
   ): Promise<void> {
-    const admin = options?.sourceAccount;
-    if (!admin) {
-      throw new Error('Delivery initialization requires options.sourceAccount as admin');
+    const admin = this.resolveAdminSourceAccount(options);
+    const effectiveOptions: ContractInvokeOptions = { ...options, sourceAccount: admin };
+    this.identityInvoker = new ContractInvoker(identityContractId, effectiveOptions);
+
+    const status = await this.getInitializationStatus(effectiveOptions);
+
+    if (!status.initialized) {
+      await this.invoker.call('init', [address(admin), address(escrowContractId)], effectiveOptions);
     }
-    this.identityInvoker = new ContractInvoker(identityContractId, options);
-    await this.invoker.call('init', [address(admin), address(escrowContractId)], options);
+
+    if (!status.identityConfigured) {
+      await this.invoker.call(
+        'set_identity_reputation_contract',
+        [address(admin), address(identityContractId)],
+        effectiveOptions
+      );
+    }
+  }
+
+  /**
+   * Query the current initialization state of the delivery contract so that
+   * initialization can be resumed without redeploying or reinitializing.
+   */
+  async getInitializationStatus(
+    options?: ContractInvokeOptions
+  ): Promise<DeliveryTypes.DeliveryInitializationStatus> {
+    const escrowContract = await this.getEscrowContract(options);
+    const identityContract = await this.getIdentityReputationContract(options);
+    return {
+      initialized: escrowContract !== null,
+      escrowContract,
+      identityConfigured: identityContract !== null,
+      identityContract,
+    };
+  }
+
+  /**
+   * Resume integration configuration after a partial initialization. Safe to
+   * call repeatedly; only submits `set_identity_reputation_contract` when the
+   * identity contract is not yet wired.
+   */
+  async configureIdentityReputationContract(
+    identityContractId: string,
+    options?: ContractInvokeOptions
+  ): Promise<void> {
+    const admin = this.resolveAdminSourceAccount(options);
+    const effectiveOptions: ContractInvokeOptions = { ...options, sourceAccount: admin };
+    this.identityInvoker = new ContractInvoker(identityContractId, effectiveOptions);
+    const status = await this.getInitializationStatus(effectiveOptions);
+    if (status.identityConfigured) {
+      return;
+    }
     await this.invoker.call(
       'set_identity_reputation_contract',
       [address(admin), address(identityContractId)],
-      options
+      effectiveOptions
     );
   }
 
@@ -45,15 +111,13 @@ export class DeliveryClient {
     identityContractId: string,
     options?: ContractInvokeOptions
   ): Promise<void> {
-    const admin = options?.sourceAccount;
-    if (!admin) {
-      throw new Error('setIdentityReputationContract requires options.sourceAccount as admin');
-    }
-    this.identityInvoker = new ContractInvoker(identityContractId, options);
+    const admin = this.resolveAdminSourceAccount(options);
+    const effectiveOptions: ContractInvokeOptions = { ...options, sourceAccount: admin };
+    this.identityInvoker = new ContractInvoker(identityContractId, effectiveOptions);
     await this.invoker.call(
       'set_identity_reputation_contract',
       [address(admin), address(identityContractId)],
-      options
+      effectiveOptions
     );
   }
 
@@ -64,14 +128,12 @@ export class DeliveryClient {
     escrowContractId: string,
     options?: ContractInvokeOptions
   ): Promise<void> {
-    const admin = options?.sourceAccount;
-    if (!admin) {
-      throw new Error('setEscrowContract requires options.sourceAccount as admin');
-    }
+    const admin = this.resolveAdminSourceAccount(options);
+    const effectiveOptions: ContractInvokeOptions = { ...options, sourceAccount: admin };
     await this.invoker.call(
       'set_escrow_contract',
       [address(admin), address(escrowContractId)],
-      options
+      effectiveOptions
     );
   }
 
@@ -80,25 +142,27 @@ export class DeliveryClient {
   }
 
   /**
-   * Create a new delivery
+   * Create a new delivery. The authoritative delivery ID is allocated by the
+   * contract (DeliveryCounter) and returned; callers do not supply an ID.
    */
   async createDelivery(
     params: DeliveryTypes.CreateDeliveryParams,
     options?: ContractInvokeOptions
   ): Promise<bigint> {
-    const metadata = encodeDeliveryMetadata(params.deliveryId, params.metadata);
+    const metadata = encodeDeliveryMetadata(params.metadata);
     return BigInt(String(await this.invoker.call('create_delivery', [address(params.sender), address(params.recipient), metadata], options)));
   }
 
   /**
-   * Create multiple deliveries in a single batch
+   * Create multiple deliveries in a single batch. IDs are allocated by the
+   * contract and returned in order.
    */
   async createDeliveriesBatch(
     params: DeliveryTypes.CreateDeliveriesBatchParams,
     options?: ContractInvokeOptions
   ): Promise<bigint[]> {
     const metadatas = params.deliveries.map((delivery) =>
-      encodeDeliveryMetadata(delivery.deliveryId, delivery.metadata)
+      encodeDeliveryMetadata(delivery.metadata)
     );
     const result = await this.invoker.call(
       'create_deliveries_batch',
@@ -164,19 +228,7 @@ export class DeliveryClient {
 
   /**
    * Update metadata for a Pending delivery. Only the original sender may call
-   * this, and only while the delivery is still in the Pending state.
-   */
-  async updateDeliveryMetadata(
-    params: DeliveryTypes.UpdateDeliveryMetadataParams,
-    options?: ContractInvokeOptions
-  ): Promise<void> {
-    const metadata = encodeDeliveryMetadata(params.deliveryId, params.metadata);
-    await this.invoker.call(
-      'update_delivery_metadata',
-      [address(params.sender), u64(params.deliveryId), metadata],
-      options
-    );
-  }
+   * this, and only while the delivery is s
 
   /**
    * Mark a delivery `Disputed` to mirror an administrator escrow freeze.
@@ -262,10 +314,56 @@ export class DeliveryClient {
   }
 
   /**
+   * Set the identity reputation contract address (admin only)
+   */
+  async setIdentityContract(
+    identityContractId: string,
+    options?: ContractInvokeOptions
+  ): Promise<void> {
+    const admin = options?.sourceAccount;
+    if (!admin) {
+      throw new Error('setIdentityContract requires options.sourceAccount as admin');
+    }
+    this.identityInvoker = new ContractInvoker(identityContractId, options);
+    await this.invoker.call(
+      'set_identity_reputation_contract',
+      [address(admin), address(identityContractId)],
+      options
+    );
+  }
+
+  /**
    * Get the identity reputation contract address
    */
-  async getIdentityReputationContract(options?: ContractInvokeOptions): Promise<string | null> {
+  async getIdentityContract(options?: ContractInvokeOptions): Promise<string | null> {
     return decodeOptional(await this.invoker.call('get_identity_reputation_contract', [], options));
+  }
+
+  /**
+   * Check whether a user has a registered profile in the identity contract.
+   *
+   * Only a defined not-found response from the identity contract yields
+   * `false`. Transport, simulation, authorization, and other RPC failures
+   * are propagated to the caller rather than being masked as a missing
+   * profile.
+   */
+  async isUserRegistered(user: string, options?: ContractInvokeOptions): Promise<boolean> {
+    if (!this.identityInvoker) {
+      throw new Error('Identity contract not configured for DeliveryClient');
+    }
+    try {
+      const result = await this.identityInvoker.call(
+        'get_user_profile',
+        [address(user)],
+        options
+      );
+      return result !== null && result !== undefined;
+    } catch (error) {
+      if (isNotFoundError(error)) {
+        return false;
+      }
+      throw error;
+    }
   }
 
   /**
@@ -273,6 +371,27 @@ export class DeliveryClient {
    */
   async getDeliveryCount(options?: ContractInvokeOptions): Promise<bigint> {
     return BigInt(String(await this.invoker.call('get_delivery_count', [], options)));
+  }
+
+  /**
+   * Get the current escrow contract address
+   */
+  async getEscrowContractAddress(options?: ContractInvokeOptions): Promise<string | null> {
+    return decodeOptional(await this.invoker.call('get_escrow_contract', [], options));
+  }
+
+  /**
+   * Get the current identity contract address
+   */
+  async getIdentityContractAddress(options?: ContractInvokeOptions): Promise<string | null> {
+    return decodeOptional(await this.invoker.call('get_identity_reputation_contract', [], options));
+  }
+
+  /**
+   * Get the current dispute resolution contract address
+   */
+  async getDisputeResolutionContractAddress(options?: ContractInvokeOptions): Promise<string | null> {
+    return decodeOptional(await this.invoker.call('get_dispute_resolution_contract', [], options));
   }
 
   /**
@@ -402,14 +521,14 @@ export class DeliveryClient {
   }
 
   /**
-   * Get the delivery contract admin
+   * Get the current admin address
    */
-  async getAdmin(options?: ContractInvokeOptions): Promise<string> {
-    return String(await this.invoker.call('get_admin', [], options));
+  async getAdmin(options?: ContractInvokeOptions): Promise<string | null> {
+    return decodeOptional(await this.invoker.call('get_admin', [], options));
   }
 
   /**
-   * Check if the contract is paused
+   * Get the current paused state
    */
   async isPaused(options?: ContractInvokeOptions): Promise<boolean> {
     return Boolean(await this.invoker.call('is_paused', [], options));
@@ -436,6 +555,33 @@ export class DeliveryClient {
     }
     await this.invoker.call('unpause', [address(admin)], options);
   }
+
+  /**
+   * Get the delivery contract version
+   */
+  async getVersion(options?: ContractInvokeOptions): Promise<string> {
+    return String(await this.invoker.call('get_version', [], options));
+  }
+}
+
+/**
+ * Determine whether an error represents a defined not-found response from the
+ * identity contract (e.g. `ProviderNotFound` / `UserNotFound`). Transport,
+ * simulation, and authorization failures return false so they propagate.
+ */
+function isNotFoundError(error: unknown): boolean {
+  if (!error) {
+    return false;
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  const normalized = message.toLowerCase();
+  return (
+    normalized.includes('providernotfound') ||
+    normalized.includes('provider_not_found') ||
+    normalized.includes('usernotfound') ||
+    normalized.includes('user_not_found') ||
+    normalized.includes('not found')
+  );
 }
 
 function assertContractCaller(method: string, caller: string): void {
@@ -454,6 +600,8 @@ function encodeDeliveryMetadata(deliveryId: bigint, metadata: DeliveryTypes.Deli
     ['created_at', u64(metadata.createdAt)],
     ['updated_at', u64(metadata.updatedAt)],
     ['notes', string(metadata.notes ?? '')],
+    ['priority', u32(metadata.priority ?? 0)],
+    ['is_fragile', bool(metadata.isFragile ?? false)],
     ['verified', bool(metadata.verified ?? false)],
   ]);
 }
@@ -483,6 +631,8 @@ function decodeDelivery(result: unknown): DeliveryTypes.DeliveryRecord {
     createdAt: BigInt(String(record.created_at ?? record.createdAt ?? 0)),
     updatedAt: BigInt(String(record.updated_at ?? record.updatedAt ?? 0)),
     notes: String(record.notes ?? ''),
+    priority: Number(record.priority ?? 0),
+    isFragile: Boolean(record.is_fragile ?? record.isFragile ?? false),
     verified: Boolean(record.verified ?? false),
   };
 }
