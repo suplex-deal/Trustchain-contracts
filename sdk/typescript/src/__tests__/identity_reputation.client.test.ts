@@ -1,6 +1,8 @@
 import fs from 'fs';
 import path from 'path';
 
+import { decodeReputationIncreasedEvent } from '../clients/identity_reputation.client';
+
 const CONTRACT_PATH = path.resolve(
   __dirname,
   '../../../../contracts/identity_reputation_contract/lib.rs',
@@ -45,6 +47,23 @@ describe('IdentityReputationClient moderation bindings', () => {
     expect(client).toContain(
       "return Boolean(await this.invoker.call('is_driver_suspended', [address(driver)], options));",
     );
+  });
+});
+
+describe('decodeReputationIncreasedEvent deliveryId decoding (Issue #144)', () => {
+  const U64_MAX = 18_446_744_073_709_551_615n;
+
+  test('preserves the full u64 deliveryId as a bigint', () => {
+    const event = decodeReputationIncreasedEvent({
+      driver: 'GDRIVER',
+      delivery_id: U64_MAX,
+      requested_points: 10,
+      old_score: 1,
+      new_score: 11,
+    });
+
+    expect(event.deliveryId).toBe(U64_MAX);
+    expect(typeof event.deliveryId).toBe('bigint');
   });
 });
 

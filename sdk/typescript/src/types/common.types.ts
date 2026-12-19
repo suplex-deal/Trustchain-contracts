@@ -60,7 +60,7 @@ export interface ProtocolConfig {
 }
 
 export interface EscrowRecord {
-  deliveryId: number;
+  deliveryId: bigint;
   sender: string;
   recipient: string;
   driver: string;

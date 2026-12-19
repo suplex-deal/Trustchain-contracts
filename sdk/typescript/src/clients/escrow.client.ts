@@ -2,7 +2,7 @@
  * Typed SDK client for EscrowContract
  */
 
-import * EscrowTypes from '../types/escrow.types';
+import * as EscrowTypes from '../types/escrow.types';
 import { nativeToScVal } from '@stellar/stellar-sdk';
 import { EscrowRecord, ContractInvokeOptions } from '../types/common.types';
 import { ContractInvoker, address, bool, i128, map, u32, u64, vec } from './invoker';
@@ -594,4 +594,23 @@ function decodeOptionalAddress(value: unknown): string | null {
   return value === null || value === undefined ? null : String(value);
 }
 
-/* … truncated 252 chars — edit only what you need near the top … */
+function decodeEscrow(value: unknown): EscrowRecord {
+  const record = value as Record<string, unknown>;
+  return {
+    deliveryId: BigInt(String(record.delivery_id)),
+    sender: String(record.sender),
+    recipient: String(record.recipient),
+    driver: String(record.driver),
+    token: String(record.token),
+    amount: BigInt(String(record.amount)),
+    status: record.status as EscrowRecord['status'],
+    createdAt: Number(record.created_at),
+    expiresAt: record.expires_at == null ? undefined : Number(record.expires_at),
+    disputedBy: record.disputed_by == null ? undefined : String(record.disputed_by),
+    disputedAt: record.disputed_at == null ? undefined : Number(record.disputed_at),
+    fleetId: record.fleet_id == null ? undefined : BigInt(String(record.fleet_id)),
+    holdbackStartedAt: record.holdback_started_at == null
+      ? undefined
+      : Number(record.holdback_started_at),
+  };
+}

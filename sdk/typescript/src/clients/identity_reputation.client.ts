@@ -223,7 +223,7 @@ export function decodeReputationIncreasedEvent(value: unknown): ReputationIncrea
   const newScore = Number(event.new_score ?? oldScore);
   return {
     driver: String(event.driver),
-    deliveryId: Number(event.delivery_id ?? 0),
+    deliveryId: BigInt(String(event.delivery_id)),
     requestedPoints,
     appliedDelta: Number(event.applied_delta ?? newScore - oldScore),
     oldScore,

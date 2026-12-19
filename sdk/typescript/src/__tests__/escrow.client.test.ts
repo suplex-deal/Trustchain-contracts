@@ -341,3 +341,34 @@ describe('EscrowClient settlement contract timelock lifecycle (Issue #485)', () 
     ]);
   });
 });
+
+describe('EscrowClient getEscrow deliveryId decoding (Issue #144)', () => {
+  const U64_MAX = 18_446_744_073_709_551_615n;
+
+  it('preserves the full u64 deliveryId as a bigint', async () => {
+    mockInvoker({
+      get_escrow: [
+        nativeToScVal({
+          delivery_id: U64_MAX,
+          sender: ADMIN,
+          recipient: TREASURY,
+          driver: ADMIN,
+          token: TOKEN,
+          amount: 500n,
+          status: 'Locked',
+          created_at: 1_700_000_000n,
+          expires_at: null,
+          disputed_by: null,
+          disputed_at: null,
+          holdback_started_at: null,
+          fleet_id: null,
+        }),
+      ],
+    });
+
+    const record = await client().getEscrow(U64_MAX);
+
+    expect(record.deliveryId).toBe(U64_MAX);
+    expect(typeof record.deliveryId).toBe('bigint');
+  });
+});
