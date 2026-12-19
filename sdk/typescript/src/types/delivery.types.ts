@@ -62,6 +62,8 @@ export const DeliveryErrorCodes = {
   InvalidParties: 5,
   EscrowNotLocked: 6,
   InvalidIndexKind: 7,
+  EscrowPartyMismatch: 8,
+  IdentityNotConfigured: 9,
 } as const;
 
 export interface CreateDeliveryParams {

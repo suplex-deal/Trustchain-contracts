@@ -15,6 +15,11 @@ export const EscrowErrorCodes = {
   InvalidParties: 11,
   BatchTooLarge: 12,
   InvalidSlippageTolerance: 13,
+  NoPendingContractChange: 14,
+  ContractChangeTimelockNotElapsed: 15,
+  InvalidState: 16,
+  DeliveryContractNotConfigured: 17,
+  ArithmeticOverflow: 18,
 } as const;
 
 /**

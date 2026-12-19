@@ -1041,7 +1041,7 @@ fn test_calculate_fee_rejects_unsupported_inputs() {
 }
 
 #[test]
-#[should_panic(expected = "Error(Contract, #14)")] // EscrowError::ArithmeticOverflow
+#[should_panic(expected = "Error(Contract, #18)")] // EscrowError::ArithmeticOverflow
 fn test_calculate_fee_aborts_on_unsupported_amount() {
     let (env, contract_id) = setup_env();
     env.as_contract(&contract_id, || calculate_fee(&env, -1, 500));
@@ -7973,4 +7973,107 @@ fn test_escrow_index_offset_past_end_is_empty() {
 
     assert_eq!(client.get_escrows_page(&sender, &0, &1, &10).len(), 0);
     assert_eq!(client.get_escrows_page(&sender, &0, &0, &0).len(), 0);
+}
+
+#[test]
+fn test_volume_tiers_updated_event_includes_full_schedule() {
+    let (env, contract_id) = setup_env();
+    let client = EscrowContractClient::new(&env, &contract_id);
+
+    let admin = Address::generate(&env);
+    let token = setup_token(&env, &Address::generate(&env));
+    client.init(&admin, &token, &500);
+
+    let mut tiers = soroban_sdk::Vec::new(&env);
+    tiers.push_back(VolumeTier {
+        volume_threshold: 10u32,
+        discount_bps: 50u32,
+    });
+    tiers.push_back(VolumeTier {
+        volume_threshold: 100u32,
+        discount_bps: 150u32,
+    });
+    client.set_volume_tiers(&admin, &tiers);
+
+    let (topics, data) = last_event(&env);
+    let topic: Symbol = Symbol::try_from_val(&env, &topics.get(0).unwrap()).unwrap();
+    assert_eq!(topic, Symbol::new(&env, "volume_tiers_updated"));
+
+    let (emitted_admin, emitted_tiers): (Address, soroban_sdk::Vec<VolumeTier>) =
+        TryFromVal::try_from_val(&env, &data).expect("invalid volume_tiers_updated payload");
+    assert_eq!(emitted_admin, admin);
+    assert_eq!(emitted_tiers, tiers);
+}
+
+#[test]
+fn test_untracked_balance_swept_event_includes_admin_actor() {
+    let (env, contract_id) = setup_env();
+    let client = EscrowContractClient::new(&env, &contract_id);
+
+    let admin1 = Address::generate(&env);
+    let admin2 = Address::generate(&env);
+    let recovery = Address::generate(&env);
+    let token_admin = Address::generate(&env);
+    let token = setup_token(&env, &token_admin);
+
+    client.init(&admin1, &token, &0);
+    mint(&env, &token, &contract_id, 500);
+
+    let swept1 = client.sweep_untracked_balance(&admin1, &token, &recovery);
+    assert_eq!(swept1, 500);
+
+    let (topics, data) = last_event(&env);
+    let topic: Symbol = Symbol::try_from_val(&env, &topics.get(0).unwrap()).unwrap();
+    assert_eq!(topic, Symbol::new(&env, "untracked_balance_swept"));
+    let (actor1, asset1, amount1, dest1): (Address, Address, i128, Address) =
+        TryFromVal::try_from_val(&env, &data).expect("invalid untracked_balance_swept payload");
+    assert_eq!(actor1, admin1);
+    assert_eq!(asset1, token);
+    assert_eq!(amount1, 500);
+    assert_eq!(dest1, recovery);
+
+    // Rotate admin and verify the second sweep records the new admin address.
+    client.propose_admin(&admin1, &admin2);
+    client.accept_admin(&admin2);
+    mint(&env, &token, &contract_id, 250);
+
+    let swept2 = client.sweep_untracked_balance(&admin2, &token, &recovery);
+    assert_eq!(swept2, 250);
+
+    let (topics2, data2) = last_event(&env);
+    let topic2: Symbol = Symbol::try_from_val(&env, &topics2.get(0).unwrap()).unwrap();
+    assert_eq!(topic2, Symbol::new(&env, "untracked_balance_swept"));
+    let (actor2, asset2, amount2, dest2): (Address, Address, i128, Address) =
+        TryFromVal::try_from_val(&env, &data2).expect("invalid untracked_balance_swept payload");
+    assert_eq!(actor2, admin2);
+    assert_eq!(asset2, token);
+    assert_eq!(amount2, 250);
+    assert_eq!(dest2, recovery);
+}
+
+#[test]
+fn test_escrow_payout_skipped_event_includes_delivery_id() {
+    let (env, contract_id) = setup_env();
+    let client = EscrowContractClient::new(&env, &contract_id);
+
+    let admin = Address::generate(&env);
+    let driver = Address::generate(&env);
+    let token = setup_token(&env, &Address::generate(&env));
+    client.init(&admin, &token, &0);
+
+    env.as_contract(&contract_id, || {
+        payout_driver(&env, 4242u64, &token, &driver, 0, None, None, None);
+    });
+
+    assert_eq!(balance(&env, &token, &driver), 0);
+
+    let (topics, data) = last_event(&env);
+    let topic: Symbol = Symbol::try_from_val(&env, &topics.get(0).unwrap()).unwrap();
+    assert_eq!(topic, Symbol::new(&env, "escrow_payout_skipped"));
+
+    let (delivery_id, emitted_driver, amount): (u64, Address, i128) =
+        TryFromVal::try_from_val(&env, &data).expect("invalid escrow_payout_skipped payload");
+    assert_eq!(delivery_id, 4242u64);
+    assert_eq!(emitted_driver, driver);
+    assert_eq!(amount, 0);
 }

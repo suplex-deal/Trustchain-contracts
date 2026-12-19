@@ -102,8 +102,9 @@ The live contracts currently still emit a set of inline topics in addition to th
 | `holdback_expired_released` | `escrow_contract::release_expired_holdback` | `(driver, amount, platform_fee)` with `delivery_id` in the topic tuple |
 | `holdback_window_updated` | `escrow_contract::set_holdback_window` | `(admin, new_window_seconds)` |
 | `signers_configured` | `fleet_management_contract::configure_signers` | `(fleet_id, owner, threshold)` |
-| `untracked_balance_swept` | `escrow_contract::sweep_untracked_balance` | `(token, untracked_balance, recipient)` |
-| `volume_tiers_updated` | `escrow_contract::set_volume_tiers` | `(admin, tiers.len())` |
+| `untracked_balance_swept` | `escrow_contract::sweep_untracked_balance` | `(admin, token, untracked_balance, recipient)` |
+| `volume_tiers_updated` | `escrow_contract::set_volume_tiers` | `(admin, tiers)` |
+| `escrow_payout_skipped` | `escrow_contract::payout_driver` | `(delivery_id, driver, amount)` |
 | `dispute_force_resolved` | `dispute_resolution_contract::force_resolve_dispute` | `(delivery_id)` |
 | `dispute_penalty_updated` | `dispute_resolution_contract::set_dispute_reputation_penalty` | `(caller, old_penalty, penalty)` |
 | `dispute_reward_updated` | `dispute_resolution_contract::set_dispute_reputation_reward` | `(caller, old_reward, reward)` |

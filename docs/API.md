@@ -444,7 +444,7 @@ ascending by `volume_threshold` (no duplicates, no descending runs) and each
 - `Unauthorized` - Caller is not admin
 - `InvalidFee` - A tier has `discount_bps > 1000`, or thresholds are not strictly ascending (duplicate or descending)
 
-**Events:** `volume_tiers_updated`
+**Events:** `volume_tiers_updated` — `(admin, tiers)`
 
 **Example:**
 ```rust
@@ -1159,7 +1159,7 @@ beyond its tracked escrows (in which case no transfer occurs)
 - `Unauthorized` - `admin` is not the contract admin
 - `ProtocolPaused` - The protocol is paused; sweeping is unavailable
 
-**Events:** `untracked_balance_swept` — `(token, amount_swept, recipient)`
+**Events:** `untracked_balance_swept` — `(admin, token, amount_swept, recipient)`
 
 **Notes:**
 - Always confirm the amount with
