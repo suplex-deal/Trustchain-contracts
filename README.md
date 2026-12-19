@@ -428,3 +428,90 @@ Built with ❤️ by the Trustchain Team | Powered by Stellar Soroban
 
 <!-- handsoff-issue-241 -->
 - #241: Export topic constants for every shared event symbol helper and pin them in tests
+
+<!-- handsoff-issue-250 -->
+- #250: Align mark_holdback_escrow caller authorization with standalone mode
+
+<!-- handsoff-issue-251 -->
+- #251: Halt untracked balance sweeps while the escrow protocol is paused
+
+<!-- handsoff-issue-252 -->
+- #252: Validate candidate addresses and emit audit events across escrow peer and admin setters
+
+<!-- handsoff-issue-253 -->
+- #253: Add non-destructive cancellation methods for pending escrow peer rotations
+
+<!-- handsoff-issue-262 -->
+- #262: Pass delivery_id before penalty points when invoking decrease_reputation from dispute verdicts
+
+<!-- handsoff-issue-263 -->
+- #263: Allow refunding a disputed delivery when no driver has been assigned
+
+<!-- handsoff-issue-264 -->
+- #264: Keep suspended driver status from blocking payout verdicts in resolve_dispute_pay_driver
+
+<!-- handsoff-issue-265 -->
+- #265: Extend dispute contract instance TTL across initialization, window updates, evidence, and verdicts
+
+<!-- handsoff-issue-139 -->
+- #139: Restore the missing fleet owner acceptance entrypoint
+
+<!-- handsoff-issue-140 -->
+- #140: Encode delivery batches as a Soroban vector in the SDK
+
+<!-- handsoff-issue-223 -->
+- #223: Preserve authorization for identity peers that share an address
+
+<!-- handsoff-issue-224 -->
+- #224: Renew returning user profiles without resetting registration history
+
+<!-- handsoff-issue-198 -->
+- #198: Restore a valid namespace import in the escrow SDK client
+
+<!-- handsoff-issue-218 -->
+- #218: Remove the stale swap-output variable reference
+
+<!-- handsoff-issue-219 -->
+- #219: Resolve the settlement event payload type in the emitting module
+
+<!-- handsoff-issue-220 -->
+- #220: Renew the fleet roster reverse index with active membership
+
+<!-- handsoff-issue-221 -->
+- #221: Reject treasury proposals while a fleet is inactive
+
+<!-- handsoff-issue-234 -->
+- #234: Preserve the original creation timestamp during pending delivery metadata edits
+
+<!-- handsoff-issue-235 -->
+- #235: Verify escrow ownership and pre-delivery status before reclaiming expired delivery escrows
+
+<!-- handsoff-issue-236 -->
+- #236: Add two-step administrator handover to the delivery contract
+
+<!-- handsoff-issue-237 -->
+- #237: Provide an administrator cancellation path for pending delivery escrow rotations
+
+<!-- handsoff-issue-254 -->
+- #254: Persist the pre-checked liability total directly in single-escrow creation
+
+<!-- handsoff-issue-255 -->
+- #255: Reject escrow funding for deliveries already in transit, disputed, or terminal states
+
+<!-- handsoff-issue-211 -->
+- #211: Persist the checked final liability total for escrow batches
+
+<!-- handsoff-issue-213 -->
+- #213: Publish peer confirmation events from the applied proposals
+
+<!-- handsoff-issue-266 -->
+- #266: Renew persistent dispute case and pending-resolution TTLs on read
+
+<!-- handsoff-issue-267 -->
+- #267: Eliminate redundant double escrow-freeze invocation during dispute filing
+
+<!-- handsoff-issue-268 -->
+- #268: Add peer-rotation cancellations, pending-roster getters, and address validation to dispute governance
+
+<!-- handsoff-issue-269 -->
+- #269: Include verdict share, driver, and reputation delta fields in split and payout dispute events

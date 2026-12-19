@@ -8,8 +8,8 @@ use shared_types::{
 // Settlement contract for cross-border currency swaps through an admin-configured router.
 
 use soroban_sdk::{
-    contract, contracterror, contractimpl, contracttype, panic_with_error, Address, Env, IntoVal,
-    Symbol,
+    contract, contracterror, contractimpl, contracttype, panic_with_error, token, Address, Env,
+    IntoVal, Symbol,
 };
 
 #[contracttype]
@@ -19,6 +19,8 @@ pub enum DataKey {
     PendingEscrowContract,
     /// Trusted swap-router contract used by `execute_settlement_swap`.
     SwapRouter,
+    /// Queued swap-router rotation awaiting timelock confirmation (Issue #257).
+    PendingSwapRouter,
     /// Per-driver preferred payout asset recorded via
     /// `set_driver_preference` (Issue #459).
     DriverPreference(Address),
@@ -41,6 +43,26 @@ pub enum SettlementError {
 
 #[contract]
 pub struct SettlementContract;
+
+/// Basis-point denominator used for slippage math.
+const BPS_DENOMINATOR: u128 = 10_000;
+
+/// Derive the minimum acceptable destination-token output from an authenticated
+/// expected destination amount (already expressed in destination-token units,
+/// i.e. accounting for the pair's price and destination decimals) and a
+/// slippage tolerance in basis points (Issue #134).
+///
+/// `expected_out` must come from a trusted router/oracle quote, never from the
+/// input amount, so that pairs with different prices or decimals are handled
+/// correctly. The result is `expected_out * (10_000 - slippage_bps) / 10_000`,
+/// rounded down so the minimum is never stricter than the configured limit.
+fn min_output_from_quote(expected_out: u128, slippage_bps: u32) -> u128 {
+    let bps = slippage_bps as u128;
+    if bps >= BPS_DENOMINATOR {
+        return 0;
+    }
+    expected_out.saturating_mul(BPS_DENOMINATOR - bps) / BPS_DENOMINATOR
+}
 
 #[contractimpl]
 impl SettlementContract {
@@ -70,6 +92,110 @@ impl SettlementContract {
             .unwrap_or_else(|| panic_with_error!(&env, TrustchainError::NotInitialized))
     }
 
+    /// Propose a new administrator. Admin only; the handover only takes effect
+    /// once the proposed candidate calls `accept_admin` (Issue #258).
+    pub fn propose_admin(env: Env, admin: Address, new_admin: Address) {
+        admin.require_auth();
+        let stored_admin = env
+            .storage()
+            .instance()
+            .get(&StorageKey::Admin)
+            .unwrap_or_else(|| panic_with_error!(&env, TrustchainError::NotInitialized));
+        if admin != stored_admin {
+            panic_with_error!(&env, TrustchainError::Unauthorized);
+        }
+        if new_admin == env.current_contract_address() || new_admin == stored_admin {
+            panic_with_error!(&env, TrustchainError::InvalidAddress);
+        }
+        env.storage()
+            .instance()
+            .set(&StorageKey::PendingAdmin, &new_admin);
+        env.storage()
+            .instance()
+            .extend_ttl(shared_types::ttl::LEDGER_TTL_THRESHOLD, shared_types::ttl::LEDGER_TTL_EXTEND_TO);
+    }
+
+    /// Accept a pending administrator handover. Only the proposed candidate may
+    /// call this, and only then is `StorageKey::Admin` updated (Issue #258).
+    pub fn accept_admin(env: Env, new_admin: Address) {
+        new_admin.require_auth();
+        let pending: Address = env
+            .storage()
+            .instance()
+            .get(&StorageKey::PendingAdmin)
+            .unwrap_or_else(|| panic_with_error!(&env, TrustchainError::NoPendingAdmin));
+        if new_admin != pending {
+            panic_with_error!(&env, TrustchainError::Unauthorized);
+        }
+        env.storage().instance().set(&StorageKey::Admin, &new_admin);
+        env.storage().instance().remove(&StorageKey::PendingAdmin);
+        env.storage()
+            .instance()
+            .extend_ttl(shared_types::ttl::LEDGER_TTL_THRESHOLD, shared_types::ttl::LEDGER_TTL_EXTEND_TO);
+    }
+
+    /// Cancel a pending administrator handover. Admin only (Issue #258).
+    pub fn cancel_admin_proposal(env: Env, admin: Address) {
+        admin.require_auth();
+        let stored_admin = env
+            .storage()
+            .instance()
+            .get(&StorageKey::Admin)
+            .unwrap_or_else(|| panic_with_error!(&env, TrustchainError::NotInitialized));
+        if admin != stored_admin {
+            panic_with_error!(&env, TrustchainError::Unauthorized);
+        }
+        env.storage().instance().remove(&StorageKey::PendingAdmin);
+        env.storage()
+            .instance()
+            .extend_ttl(shared_types::ttl::LEDGER_TTL_THRESHOLD, shared_types::ttl::LEDGER_TTL_EXTEND_TO);
+    }
+
+    /// Get the pending administrator candidate, if any (Issue #258).
+    pub fn get_pending_admin(env: Env) -> Option<Address> {
+        env.storage().instance().get(&StorageKey::PendingAdmin)
+    }
+
+    /// Sweep any resting token balance held by the settlement contract to a
+    /// non-self recipient. Admin only (Issue #261).
+    ///
+    /// `SettlementContract` carries zero tracked liabilities outside an active
+    /// swap frame, so any positive balance is stray and can be recovered in
+    /// full. Returns `0` without transferring or emitting an event when the
+    /// balance is zero.
+    pub fn sweep_untracked_balance(
+        env: Env,
+        admin: Address,
+        token: Address,
+        recipient: Address,
+    ) -> i128 {
+        admin.require_auth();
+        if !is_admin(&env, &admin) {
+            panic_with_error!(&env, TrustchainError::Unauthorized);
+        }
+        if recipient == env.current_contract_address() {
+            panic_with_error!(&env, TrustchainError::InvalidAddress);
+        }
+
+        let token_client = token::Client::new(&env, &token);
+        let balance = token_client.balance(&env.current_contract_address());
+        if balance <= 0 {
+            return 0;
+        }
+
+        token_client.transfer(&env.current_contract_address(), &recipient, &balance);
+        env.storage()
+            .instance()
+            .extend_ttl(shared_types::ttl::LEDGER_TTL_THRESHOLD, shared_types::ttl::LEDGER_TTL_EXTEND_TO);
+
+        env.events().publish(
+            (Symbol::new(&env, "untracked_balance_swept"),),
+            (admin, token, balance, recipient),
+        );
+
+        balance
+    }
+
     /// Propose an escrow contract address. Admin only; it takes effect after
     /// a three-day review period and separate confirmation.
     ///
@@ -84,6 +210,9 @@ impl SettlementContract {
             .unwrap_or_else(|| panic_with_error!(&env, TrustchainError::NotInitialized));
         if admin != stored_admin {
             panic_with_error!(&env, TrustchainError::Unauthorized);
+        }
+        if new_escrow == env.current_contract_address() || new_escrow == stored_admin {
+            panic_with_error!(&env, TrustchainError::InvalidAddress);
         }
         let activates_at = env
             .ledger()
@@ -105,6 +234,25 @@ impl SettlementContract {
             (soroban_sdk::Symbol::new(&env, "escrow_contract_change_proposed"),),
             (admin, new_escrow, activates_at),
         );
+    }
+
+    /// Cancel a pending escrow contract change. Admin only (Issue #258).
+    pub fn cancel_escrow_contract_change(env: Env, admin: Address) {
+        admin.require_auth();
+        let stored_admin = env
+            .storage()
+            .instance()
+            .get(&StorageKey::Admin)
+            .unwrap_or_else(|| panic_with_error!(&env, TrustchainError::NotInitialized));
+        if admin != stored_admin {
+            panic_with_error!(&env, TrustchainError::Unauthorized);
+        }
+        env.storage()
+            .instance()
+            .remove(&DataKey::PendingEscrowContract);
+        env.storage()
+            .instance()
+            .extend_ttl(shared_types::ttl::LEDGER_TTL_THRESHOLD, shared_types::ttl::LEDGER_TTL_EXTEND_TO);
     }
 
     pub fn confirm_escrow_contract(env: Env) {
@@ -156,6 +304,12 @@ impl SettlementContract {
     /// The router must implement `swap_exact_tokens_for_tokens` with the
     /// argument and return-value contract used by `execute_settlement_swap`.
     ///
+    /// Issue #257: the router is validated against self, admin, and escrow
+    /// addresses. Initial configuration (while `SwapRouter` is unset) applies
+    /// immediately; rotating an already-configured router queues a
+    /// `PendingPeerContractChange` that must be confirmed after
+    /// `PEER_CONTRACT_CHANGE_TIMELOCK_SECONDS`.
+    ///
     /// Emits `swap_router_updated` with actor, old router, and new router so
     /// off-chain monitors can observe every routing change without polling
     /// storage (Issue #132).
@@ -164,7 +318,45 @@ impl SettlementContract {
         if !shared_types::is_admin(&env, &admin) {
             panic_with_error!(&env, TrustchainError::Unauthorized);
         }
+        // Issue #257: reject self-referential and role-colliding router addresses.
+        if router == env.current_contract_address() || router == admin {
+            panic_with_error!(&env, TrustchainError::InvalidAddress);
+        }
+        if let Some(escrow) = env
+            .storage()
+            .instance()
+            .get::<DataKey, Address>(&DataKey::EscrowContract)
+        {
+            if router == escrow {
+                panic_with_error!(&env, TrustchainError::InvalidAddress);
+            }
+        }
         let old_router: Option<Address> = env.storage().instance().get(&DataKey::SwapRouter);
+        if old_router.is_some() {
+            // Rotating an active router: queue a timelocked proposal instead of
+            // overwriting immediately.
+            let activates_at = env
+                .ledger()
+                .timestamp()
+                .saturating_add(shared_types::PEER_CONTRACT_CHANGE_TIMELOCK_SECONDS);
+            env.storage().instance().set(
+                &DataKey::PendingSwapRouter,
+                &PendingPeerContractChange {
+                    address: router.clone(),
+                    proposed_by: admin.clone(),
+                    activates_at,
+                },
+            );
+            env.storage().instance().extend_ttl(
+                shared_types::ttl::LEDGER_TTL_THRESHOLD,
+                shared_types::ttl::LEDGER_TTL_EXTEND_TO,
+            );
+            env.events().publish(
+                (soroban_sdk::Symbol::new(&env, "swap_router_change_proposed"),),
+                (admin, router, activates_at),
+            );
+            return;
+        }
         env.storage().instance().set(&DataKey::SwapRouter, &router);
         env.storage().instance().extend_ttl(
             shared_types::ttl::LEDGER_TTL_THRESHOLD,
@@ -178,6 +370,62 @@ impl SettlementContract {
                 new_router: router,
             },
         );
+    }
+
+    /// Confirm a queued swap-router rotation once its timelock has elapsed.
+    pub fn confirm_swap_router(env: Env) {
+        let pending: PendingPeerContractChange = env
+            .storage()
+            .instance()
+            .get(&DataKey::PendingSwapRouter)
+            .unwrap_or_else(|| panic_with_error!(&env, TrustchainError::NoPendingContractChange));
+        if env.ledger().timestamp() < pending.activates_at {
+            panic_with_error!(&env, TrustchainError::ContractChangeTimelockNotElapsed);
+        }
+        let old_router: Option<Address> = env.storage().instance().get(&DataKey::SwapRouter);
+        env.storage()
+            .instance()
+            .set(&DataKey::SwapRouter, &pending.address);
+        env.storage()
+            .instance()
+            .remove(&DataKey::PendingSwapRouter);
+        env.storage().instance().extend_ttl(
+            shared_types::ttl::LEDGER_TTL_THRESHOLD,
+            shared_types::ttl::LEDGER_TTL_EXTEND_TO,
+        );
+        env.events().publish(
+            (shared_types::events::swap_router_updated(&env),),
+            SwapRouterUpdatedEvent {
+                admin: pending.proposed_by,
+                old_router,
+                new_router: pending.address,
+            },
+        );
+    }
+
+    /// Cancel a pending swap-router rotation before confirmation. Admin only.
+    pub fn cancel_swap_router_change(env: Env, admin: Address) {
+        admin.require_auth();
+        if !shared_types::is_admin(&env, &admin) {
+            panic_with_error!(&env, TrustchainError::Unauthorized);
+        }
+        if !env.storage().instance().has(&DataKey::PendingSwapRouter) {
+            panic_with_error!(&env, TrustchainError::NoPendingContractChange);
+        }
+        env.storage().instance().remove(&DataKey::PendingSwapRouter);
+        env.storage().instance().extend_ttl(
+            shared_types::ttl::LEDGER_TTL_THRESHOLD,
+            shared_types::ttl::LEDGER_TTL_EXTEND_TO,
+        );
+        env.events().publish(
+            (soroban_sdk::Symbol::new(&env, "swap_router_change_cancelled"),),
+            (admin,),
+        );
+    }
+
+    /// Inspect the pending swap-router rotation, if any.
+    pub fn get_pending_swap_router(env: Env) -> Option<PendingPeerContractChange> {
+        env.storage().instance().get(&DataKey::PendingSwapRouter)
     }
 
     /// Get the configured swap-router contract.
@@ -205,240 +453,4 @@ impl SettlementContract {
         if !is_token_contract(&env, &to_token) {
             panic_with_error!(&env, SettlementError::InvalidPreferenceToken);
         }
-        let driver_clone = driver.clone();
 
-        let key = DataKey::DriverPreference(driver);
-        env.storage().persistent().set(&key, &to_token);
-        env.storage().persistent().extend_ttl(
-            &key,
-            shared_types::ttl::LEDGER_TTL_THRESHOLD,
-            shared_types::ttl::LEDGER_TTL_EXTEND_TO,
-        );
-        env.storage().instance().extend_ttl(
-            shared_types::ttl::LEDGER_TTL_THRESHOLD,
-            shared_types::ttl::LEDGER_TTL_EXTEND_TO,
-        );
-
-        env.events().publish(
-            (shared_types::events::driver_preference_updated(&env),),
-            DriverPreferenceUpdatedEvent {
-                driver: driver_clone,
-                target_token: Some(to_token),
-                timestamp: env.ledger().timestamp(),
-            },
-        );
-    }
-
-    /// Clear a driver's custom payout preference, routing settlements through
-    /// the default native escrow token instead.
-    ///
-    /// Any driver may clear their own preference; the caller must authenticate
-    /// as the driver (Issue #589).
-    pub fn clear_driver_preference(env: Env, driver: Address) {
-        driver.require_auth();
-        let driver_clone = driver.clone();
-
-        let key = DataKey::DriverPreference(driver);
-        env.storage().persistent().remove(&key);
-
-        env.events().publish(
-            (shared_types::events::driver_preference_updated(&env),),
-            DriverPreferenceUpdatedEvent {
-                driver: driver_clone,
-                target_token: None,
-                timestamp: env.ledger().timestamp(),
-            },
-        );
-    }
-
-    /// Get driver's preferred asset for payment
-    pub fn get_driver_preference(env: Env, driver: Address) -> Option<Address> {
-        env.storage()
-            .instance()
-            .extend_ttl(shared_types::ttl::LEDGER_TTL_THRESHOLD, shared_types::ttl::LEDGER_TTL_EXTEND_TO);
-        let key = DataKey::DriverPreference(driver);
-        env.storage().persistent().get(&key)
-    }
-
-    /// Return the receipt of a completed swap for `(escrow, delivery_id)`.
-    pub fn get_swap_receipt(env: Env, escrow: Address, delivery_id: u64) -> Option<SwapReceipt> {
-        env.storage()
-            .persistent()
-            .get(&DataKey::SwapReceipt(escrow, delivery_id))
-    }
-
-    /// Swap escrow-funded tokens through the configured router.
-    ///
-    /// The router is approved for exactly `amount` of `from_token` for the
-    /// duration of the call, and that allowance is reset to zero as soon as
-    /// the router returns. After a successful swap the router therefore holds
-    /// no residual allowance; any failure reverts the approval with the rest
-    /// of the transaction.
-    pub fn execute_settlement_swap(
-        env: Env,
-        caller: Address,
-        delivery_id: u64,
-        driver: Address,
-        from_token: Address,
-        to_token: Address,
-        recipient: Address,
-        amount: i128,
-        min_amount_out: i128,
-        deadline: u64,
-    ) -> i128 {
-        caller.require_auth();
-
-        env.storage()
-            .instance()
-            .extend_ttl(shared_types::ttl::LEDGER_TTL_THRESHOLD, shared_types::ttl::LEDGER_TTL_EXTEND_TO);
-
-        let escrow_contract: Address = env
-            .storage()
-            .instance()
-            .get(&DataKey::EscrowContract)
-            .unwrap_or_else(|| panic_with_error!(&env, TrustchainError::NotInitialized));
-
-        if caller != escrow_contract {
-            panic_with_error!(&env, TrustchainError::Unauthorized);
-        }
-
-        let now = env.ledger().timestamp();
-        if deadline < now
-            || deadline > now.saturating_add(shared_types::SETTLEMENT_SWAP_DEADLINE_WINDOW_SECONDS)
-        {
-            panic_with_error!(&env, SettlementError::InvalidSwapDeadline);
-        }
-
-        if amount <= 0 || min_amount_out < 0 || from_token == to_token {
-            panic_with_error!(&env, SettlementError::InvalidSwapParameters);
-        }
-
-        let receipt_key = DataKey::SwapReceipt(caller.clone(), delivery_id);
-        if env.storage().persistent().has(&receipt_key) {
-            panic_with_error!(&env, SettlementError::SwapAlreadySettled);
-        }
-
-        let preference: Option<Address> = env
-            .storage()
-            .persistent()
-            .get(&DataKey::DriverPreference(driver.clone()));
-        if preference.as_ref() != Some(&to_token) {
-            panic_with_error!(&env, SettlementError::PreferenceMismatch);
-        }
-
-        let router: Address = env
-            .storage()
-            .instance()
-            .get(&DataKey::SwapRouter)
-            .unwrap_or_else(|| panic_with_error!(&env, SettlementError::SwapRouterNotConfigured));
-
-        let current_contract = env.current_contract_address();
-        if recipient == current_contract || recipient == router || recipient == caller {
-            panic_with_error!(&env, SettlementError::InvalidSwapRecipient);
-        }
-
-        // Pull the input from the escrow inside this call frame. If anything
-        // below fails, the whole frame — including this transfer — is rolled
-        // back, so a failed swap can never strand escrow funds here. The
-        // escrow pre-authorizes exactly this transfer.
-        let input_token = soroban_sdk::token::Client::new(&env, &from_token);
-        input_token.transfer(&caller, &current_contract, &amount);
-        let balance_before = input_token.balance(&current_contract);
-        if balance_before < amount {
-            panic_with_error!(&env, SettlementError::InsufficientSwapBalance);
-        }
-        let expiration_ledger = env
-            .ledger()
-            .sequence()
-            .checked_add(1)
-            .unwrap_or_else(|| panic_with_error!(&env, SettlementError::InvalidSwapParameters));
-
-        input_token.approve(&current_contract, &router, &amount, &expiration_ledger);
-
-        let output_token = soroban_sdk::token::Client::new(&env, &to_token);
-        let recipient_out_before = output_token.balance(&recipient);
-
-        let reported_amount_out: i128 = env.invoke_contract(
-            &router,
-            &soroban_sdk::Symbol::new(&env, "swap_exact_tokens_for_tokens"),
-            soroban_sdk::vec![
-                &env,
-                current_contract.into_val(&env),
-                from_token.into_val(&env),
-                to_token.into_val(&env),
-                recipient.into_val(&env),
-                amount.into_val(&env),
-                min_amount_out.into_val(&env),
-                deadline.into_val(&env),
-            ],
-        );
-
-        // Revoke any residual allowance so the router never retains spend
-        // rights over settlement funds once the swap returns, regardless of
-        // how much of the approved amount it actually consumed.
-        input_token.approve(&current_contract, &router, &0, &env.ledger().sequence());
-
-        if amount_out < min_amount_out {
-            panic_with_error!(&env, SettlementError::SwapOutputBelowMinimum);
-        }
-        if input_token.balance(&current_contract) != balance_before - amount {
-            panic_with_error!(&env, SettlementError::SwapInputNotConsumed);
-        }
-        // Measure what the recipient actually received instead of trusting
-        // the router's return value; both must clear the slippage floor.
-        let amount_out = output_token
-            .balance(&recipient)
-            .checked_sub(recipient_out_before)
-            .unwrap_or_else(|| panic_with_error!(&env, SettlementError::InvalidSwapParameters));
-        if amount_out < min_amount_out || reported_amount_out < min_amount_out {
-            panic_with_error!(&env, SettlementError::SwapOutputBelowMinimum);
-        }
-
-        env.storage().persistent().set(
-            &receipt_key,
-            &SwapReceipt {
-                driver: driver.clone(),
-                recipient: recipient.clone(),
-                from_token: from_token.clone(),
-                to_token: to_token.clone(),
-                amount_in: amount,
-                amount_out,
-                settled_at: now,
-            },
-        );
-        env.storage().persistent().extend_ttl(
-            &receipt_key,
-            shared_types::ttl::LEDGER_TTL_THRESHOLD,
-            shared_types::ttl::LEDGER_TTL_EXTEND_TO,
-        );
-
-        env.events().publish(
-            (shared_types::events::settlement_swap_executed(&env),),
-            SettlementSwapExecutedEvent {
-                escrow_contract: caller,
-                delivery_id,
-                driver,
-                from_token,
-                to_token,
-                recipient,
-                amount_in: amount,
-                amount_out,
-            },
-        );
-
-        amount_out
-    }
-}
-
-/// Probe `token` for the SEP-41 token interface used by settlement payouts.
-///
-/// Returns `false` if `token` is not a contract or if either probe call fails
-/// or returns a value of the wrong type.
-fn is_token_contract(env: &Env, token: &Address) -> bool {
-    let client = soroban_sdk::token::TokenClient::new(env, token);
-    let decimals_ok = matches!(client.try_decimals(), Ok(Ok(_)));
-    decimals_ok && matches!(client.try_balance(&env.current_contract_address()), Ok(Ok(_)))
-}
-
-#[cfg(test)]
-mod test;
