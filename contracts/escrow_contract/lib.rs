@@ -356,11 +356,23 @@ fn validate_token_contract(env: &Env, token: &Address) {
     }
 }
 
-fn get_effective_fee_bps(env: &Env, base_fee_bps: u32, sender_volume: u32) -> u32 {
+/// Load `DataKey::VolumeTiers` from persistent storage, extending its TTL
+/// when present so active fee lookups keep the schedule alive.
+fn load_volume_tiers(env: &Env) -> Option<soroban_sdk::Vec<VolumeTier>> {
     let tiers: Option<soroban_sdk::Vec<VolumeTier>> =
         env.storage().persistent().get(&DataKey::VolumeTiers);
+    if tiers.is_some() {
+        env.storage().persistent().extend_ttl(
+            &DataKey::VolumeTiers,
+            ttl::LEDGER_TTL_THRESHOLD,
+            ttl::LEDGER_TTL_EXTEND_TO,
+        );
+    }
+    tiers
+}
 
-    if let Some(tier_list) = tiers {
+fn get_effective_fee_bps(env: &Env, base_fee_bps: u32, sender_volume: u32) -> u32 {
+    if let Some(tier_list) = load_volume_tiers(env) {
         for i in (0..tier_list.len()).rev() {
             if let Some(tier) = tier_list.get(i) {
                 if sender_volume >= tier.volume_threshold {
@@ -828,22 +840,26 @@ fn save_escrow(env: &Env, delivery_id: u64, record: &EscrowRecord) {
         ttl::LEDGER_TTL_EXTEND_TO,
     );
     extend_payout_snapshot_ttl(env, delivery_id);
+    extend_instance_ttl(env);
+}
+
+fn try_load_escrow(env: &Env, delivery_id: u64) -> Option<EscrowRecord> {
+    let key = escrow_key(delivery_id);
+    let record: Option<EscrowRecord> = env.storage().persistent().get(&key);
+    if record.is_some() {
+        env.storage().persistent().extend_ttl(
+            &key,
+            ttl::LEDGER_TTL_THRESHOLD,
+            ttl::LEDGER_TTL_EXTEND_TO,
+        );
+        extend_payout_snapshot_ttl(env, delivery_id);
+    }
+    record
 }
 
 fn load_escrow(env: &Env, delivery_id: u64) -> EscrowRecord {
-    let key = escrow_key(delivery_id);
-    let record: EscrowRecord = env
-        .storage()
-        .persistent()
-        .get(&key)
-        .unwrap_or_else(|| panic_with_error!(env, TrustchainError::DeliveryNotFound));
-    env.storage().persistent().extend_ttl(
-        &key,
-        ttl::LEDGER_TTL_THRESHOLD,
-        ttl::LEDGER_TTL_EXTEND_TO,
-    );
-    extend_payout_snapshot_ttl(env, delivery_id);
-    record
+    try_load_escrow(env, delivery_id)
+        .unwrap_or_else(|| panic_with_error!(env, TrustchainError::DeliveryNotFound))
 }
 
 /// Persist the funding-time fleet payout route for an escrow.
@@ -2421,8 +2437,13 @@ impl EscrowContract {
         let (driver_amount, platform_fee) = settle_holdback_escrow(&env, delivery_id, record);
 
         env.events().publish(
-            (events::escrow_released(&env), delivery_id),
-            (driver, driver_amount, platform_fee),
+            (events::escrow_released(&env),),
+            shared_types::EscrowReleasedEvent {
+                delivery_id,
+                driver,
+                amount: driver_amount,
+                platform_fee,
+            },
         );
     }
 
@@ -2522,18 +2543,11 @@ impl EscrowContract {
     /// created before a driver is assigned, so the assignment is the point
     /// where the two must be reconciled.
     pub fn get_escrow_driver(env: Env, delivery_id: u64) -> Option<Address> {
-        env.storage()
-            .persistent()
-            .get::<_, EscrowRecord>(&escrow_key(delivery_id))
-            .map(|record| record.driver)
+        try_load_escrow(&env, delivery_id).map(|record| record.driver)
     }
 
     pub fn get_escrow(env: Env, delivery_id: u64) -> EscrowRecord {
-        let key = escrow_key(delivery_id);
-        env.storage()
-            .persistent()
-            .get(&key)
-            .unwrap_or_else(|| panic_with_error!(env, TrustchainError::DeliveryNotFound))
+        load_escrow(&env, delivery_id)
     }
 
     /// Dispute-contract entry point for freezing an escrow's funds.
@@ -2732,6 +2746,7 @@ impl EscrowContract {
             ttl::LEDGER_TTL_THRESHOLD,
             ttl::LEDGER_TTL_EXTEND_TO,
         );
+        extend_instance_ttl(&env);
         env.events().publish(
             (Symbol::new(&env, "volume_tiers_updated"),),
             (admin, tiers.len()),
@@ -2739,15 +2754,22 @@ impl EscrowContract {
     }
 
     pub fn get_volume_tiers(env: Env) -> soroban_sdk::Vec<VolumeTier> {
-        env.storage()
-            .persistent()
-            .get(&DataKey::VolumeTiers)
-            .unwrap_or_else(|| soroban_sdk::Vec::new(&env))
+        load_volume_tiers(&env).unwrap_or_else(|| soroban_sdk::Vec::new(&env))
     }
 
     pub fn get_sender_volume(env: Env, sender: Address) -> u32 {
         let key = DataKey::SenderVolume(sender);
-        env.storage().persistent().get(&key).unwrap_or(0)
+        match env.storage().persistent().get::<_, u32>(&key) {
+            Some(volume) => {
+                env.storage().persistent().extend_ttl(
+                    &key,
+                    ttl::LEDGER_TTL_THRESHOLD,
+                    ttl::LEDGER_TTL_EXTEND_TO,
+                );
+                volume
+            }
+            None => 0,
+        }
     }
 }
 
