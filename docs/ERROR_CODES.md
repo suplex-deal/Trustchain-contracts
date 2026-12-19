@@ -1,9 +1,6 @@
-# Error Code Reference
+# Error Codes
 
-Canonical, single-source-of-truth reference for every `#[contracterror]` enum in the
-Trustchain workspace. `docs/API.md`'s "Error Codes by Contract" section links here rather
-than maintaining a second copy — update this file when an error variant is added,
-removed, or renumbered, and both docs stay accurate.
+## Settlement Contract (`SettlementError`)
 
 ## Why this file exists
 
@@ -55,6 +52,7 @@ they are not reserved for anything and should not be inferred to mean "no error.
 | 15 | `ContractChangeTimelockNotElapsed` | Peer-contract change confirmed before its review period ended. |
 | 16 | `InvalidState` | Holdback window outside its permitted range. |
 | 17 | `DeliveryContractNotConfigured` | Escrow creation attempted with no active delivery contract while standalone mode is off. |
+| 18 | `ArithmeticOverflow` | A checked arithmetic operation (fee calculation, locked-total computation, or batch liability addition) overflowed. |
 
 Shared failures such as `InvalidState`, `DeliveryNotFound`, `InsufficientFunds`,
 `DuplicateDelivery`, `TimelockNotElapsed`, `Unauthorized`, `NotInitialized`, and
@@ -112,6 +110,7 @@ Shared failures such as `AlreadyInitialized`, `NotInitialized`, `Unauthorized`, 
 | 5 | `InsufficientSwapBalance` | Settlement does not hold the requested input amount. |
 | 6 | `SwapInputNotConsumed` | Router did not consume the exact approved input amount. |
 | 7 | `InvalidSwapDeadline` | Swap deadline is expired or exceeds the 300-second window. |
-| 8 | `InvalidPreferen
-
-/* … truncated 531 chars — edit only what you need near the top … */
+| 8 | `InvalidPreferenceToken` | Preference token is invalid. |
+| 9 | `SwapAlreadySettled` | Swap has already been settled (replay detected). |
+| 10 | `PreferenceMismatch` | Swap preference does not match the settlement preference. |
+| 11 | `InvalidSwapRecipient` | Swap recipient address is invalid. |
