@@ -86,6 +86,12 @@ const MAX_EVIDENCE_HASHES_PER_PARTY: u32 = 20;
 /// realistic multisig roster.
 const MAX_ADMINS: u32 = 50;
 
+/// Upper bound on concurrent pending admin-add proposals (Issue #216).
+///
+/// Tracks outstanding targets in `PendingAdminAddTargets` so expired or
+/// unconfirmed invitations cannot expand instance storage without a bound.
+const MAX_PENDING_ADMIN_ADDS: u32 = 16;
+
 fn require_escrow_not_paused(env: &Env) {
     let escrow_contract: Address = env
         .storage()
@@ -165,6 +171,7 @@ pub enum DataKey {
     Admin(Address),
     AdminList,
     PendingAdminAdd(Address),
+    PendingAdminAddTargets,
     PendingAdminRemove(Address),
     DeliveryContract,
     EscrowContract,
@@ -208,24 +215,142 @@ pub struct PendingResolution {
 /// constant used by `escrow_contract` and `delivery_contract` (Issue #234).
 const DISPUTE_INDEX_PAGE: u32 = 64;
 
-/// Append `delivery_id` to the dispute enumeration index.
-fn dispute_index_push(env: &Env, delivery_id: DeliveryId) {
-    let len: u32 = env
-        .storage()
-        .instance()
-        .get(&DataKey::DisputeIndexLen)
-        .unwrap_or(0);
-    let page_key = DataKey::DisputeIndex(len / DISPUTE_INDEX_PAGE);
-    let mut page: soroban_sdk::Vec<DeliveryId> = env
-        .storage()
-        .instance()
-        .get(&page_key)
-        .unwrap_or_else(|| soroban_sdk::Vec::new(env));
-    page.push_back(delivery_id);
-    env.storage().instance().set(&page_key, &page);
+fn extend_dispute_index_ttl(env: &Env, key: &DataKey) {
+    env.storage().persistent().extend_ttl(
+        key,
+        ttl::LEDGER_TTL_THRESHOLD,
+        ttl::LEDGER_TTL_EXTEND_TO,
+    );
+}
+
+fn read_dispute_index_len(env: &Env) -> u32 {
     env.storage()
+        .persistent()
+        .get(&DataKey::DisputeIndexLen)
+        .or_else(|| env.storage().instance().get(&DataKey::DisputeIndexLen))
+        .unwrap_or(0)
+}
+
+fn read_dispute_index_page(env: &Env, page_no: u32) -> (soroban_sdk::Vec<DeliveryId>, bool) {
+    let key = DataKey::DisputeIndex(page_no);
+    if let Some(page) = env
+        .storage()
+        .persistent()
+        .get::<_, soroban_sdk::Vec<DeliveryId>>(&key)
+    {
+        return (page, true);
+    }
+    if let Some(page) = env
+        .storage()
         .instance()
+        .get::<_, soroban_sdk::Vec<DeliveryId>>(&key)
+    {
+        return (page, false);
+    }
+    (soroban_sdk::Vec::new(env), false)
+}
+
+/// Append `delivery_id` to the dispute enumeration index in persistent storage
+/// (Issue #215).
+///
+/// Falls back to legacy instance-stored index entries if present and migrates
+/// the active page/length into persistent storage so upgrades remain
+/// compatible without growing instance storage.
+fn dispute_index_push(env: &Env, delivery_id: DeliveryId) {
+    let len = read_dispute_index_len(env);
+    let page_no = len / DISPUTE_INDEX_PAGE;
+    let page_key = DataKey::DisputeIndex(page_no);
+    let (mut page, _) = read_dispute_index_page(env, page_no);
+    page.push_back(delivery_id);
+    env.storage().persistent().set(&page_key, &page);
+    env.storage()
+        .persistent()
         .set(&DataKey::DisputeIndexLen, &(len + 1));
+    extend_dispute_index_ttl(env, &page_key);
+    extend_dispute_index_ttl(env, &DataKey::DisputeIndexLen);
+    if env.storage().instance().has(&DataKey::DisputeIndexLen) {
+        env.storage().instance().remove(&DataKey::DisputeIndexLen);
+    }
+    if env.storage().instance().has(&page_key) {
+        env.storage().instance().remove(&page_key);
+    }
+}
+
+fn extend_pending_admin_add_ttl(env: &Env, key: &DataKey) {
+    env.storage().persistent().extend_ttl(
+        key,
+        ttl::LEDGER_TTL_THRESHOLD,
+        ttl::LEDGER_TTL_EXTEND_TO,
+    );
+}
+
+fn remove_pending_admin_add_target(env: &Env, target: &Address) {
+    let targets: soroban_sdk::Vec<Address> = env
+        .storage()
+        .instance()
+        .get(&DataKey::PendingAdminAddTargets)
+        .unwrap_or_else(|| soroban_sdk::Vec::new(env));
+    let mut updated = soroban_sdk::Vec::new(env);
+    let mut changed = false;
+    for addr in targets.iter() {
+        if &addr == target {
+            changed = true;
+        } else {
+            updated.push_back(addr);
+        }
+    }
+    if changed {
+        if updated.is_empty() {
+            env.storage()
+                .instance()
+                .remove(&DataKey::PendingAdminAddTargets);
+        } else {
+            env.storage()
+                .instance()
+                .set(&DataKey::PendingAdminAddTargets, &updated);
+        }
+    }
+}
+
+fn prune_pending_admin_adds(env: &Env, now: u64) -> soroban_sdk::Vec<Address> {
+    let targets: soroban_sdk::Vec<Address> = env
+        .storage()
+        .instance()
+        .get(&DataKey::PendingAdminAddTargets)
+        .unwrap_or_else(|| soroban_sdk::Vec::new(env));
+    let mut active = soroban_sdk::Vec::new(env);
+    let mut changed = false;
+    for target in targets.iter() {
+        let key = DataKey::PendingAdminAdd(target.clone());
+        let keep = if let Some(pending) = env
+            .storage()
+            .persistent()
+            .get::<_, PendingAdminApproval>(&key)
+        {
+            !pending.is_expired(now)
+                && DisputeResolutionContract::is_admin(env.clone(), pending.proposer)
+        } else {
+            false
+        };
+        if keep {
+            active.push_back(target);
+        } else {
+            env.storage().persistent().remove(&key);
+            changed = true;
+        }
+    }
+    if changed {
+        if active.is_empty() {
+            env.storage()
+                .instance()
+                .remove(&DataKey::PendingAdminAddTargets);
+        } else {
+            env.storage()
+                .instance()
+                .set(&DataKey::PendingAdminAddTargets, &active);
+        }
+    }
+    active
 }
 
 #[contract]
@@ -273,12 +398,14 @@ impl DisputeResolutionContract {
 
         let key = DataKey::PendingResolution(delivery_id);
         if let Some(pending) = env.storage().persistent().get::<_, PendingResolution>(&key) {
-            if pending.verdict == verdict
-                && pending.approver != *caller
-                && DisputeResolutionContract::is_admin(env.clone(), pending.approver)
-            {
-                env.storage().persistent().remove(&key);
-                return true;
+            if DisputeResolutionContract::is_admin(env.clone(), pending.approver.clone()) {
+                if pending.verdict == verdict && pending.approver != *caller {
+                    env.storage().persistent().remove(&key);
+                    return true;
+                }
+                // Issue #217: reject mismatching or duplicate-approver attempts
+                // instead of silently overwriting the queued verdict.
+                panic_with_error!(env, TrustchainError::InvalidState);
             }
         }
 
@@ -286,7 +413,7 @@ impl DisputeResolutionContract {
             &key,
             &PendingResolution {
                 approver: caller.clone(),
-                verdict,
+                verdict: verdict.clone(),
             },
         );
         env.storage().persistent().extend_ttl(
@@ -384,20 +511,30 @@ impl DisputeResolutionContract {
         let key = DataKey::PendingAdminAdd(new_admin.clone());
         if let Some(pending) = env
             .storage()
-            .instance()
+            .persistent()
             .get::<_, PendingAdminApproval>(&key)
         {
-            // Issue #115: an expired approval is discarded and the caller
-            // becomes the fresh proposer, so a stale proposal can never be
-            // completed later.
-            if pending.is_expired(now) {
-                env.storage().instance().set(
+            // Issue #115 / #216: an expired or invalidated approval is
+            // discarded and the caller becomes the fresh proposer.
+            if pending.is_expired(now) || !Self::is_admin(env.clone(), pending.proposer.clone()) {
+                let mut active_targets = prune_pending_admin_adds(&env, now);
+                if !active_targets.iter().any(|addr| addr == new_admin) {
+                    if active_targets.len() >= MAX_PENDING_ADMIN_ADDS {
+                        panic_with_error!(&env, TrustchainError::LimitExceeded);
+                    }
+                    active_targets.push_back(new_admin.clone());
+                    env.storage()
+                        .instance()
+                        .set(&DataKey::PendingAdminAddTargets, &active_targets);
+                }
+                env.storage().persistent().set(
                     &key,
                     &PendingAdminApproval {
                         proposer: caller.clone(),
                         proposed_at: now,
                     },
                 );
+                extend_pending_admin_add_ttl(&env, &key);
                 env.events().publish(
                     (Symbol::new(&env, "admin_add_proposed"),),
                     (caller, new_admin),
@@ -407,21 +544,8 @@ impl DisputeResolutionContract {
             if pending.proposer == caller {
                 panic_with_error!(&env, TrustchainError::InvalidState);
             }
-            if !Self::is_admin(env.clone(), pending.proposer) {
-                env.storage().instance().set(
-                    &key,
-                    &PendingAdminApproval {
-                        proposer: caller.clone(),
-                        proposed_at: now,
-                    },
-                );
-                env.events().publish(
-                    (Symbol::new(&env, "admin_add_proposed"),),
-                    (caller, new_admin),
-                );
-                return;
-            }
-            env.storage().instance().remove(&key);
+            env.storage().persistent().remove(&key);
+            remove_pending_admin_add_target(&env, &new_admin);
             admin_list.push_back(new_admin.clone());
             env.storage()
                 .instance()
@@ -437,13 +561,22 @@ impl DisputeResolutionContract {
             env.events()
                 .publish((Symbol::new(&env, "admin_added"),), (caller, new_admin));
         } else {
-            env.storage().instance().set(
+            let mut active_targets = prune_pending_admin_adds(&env, now);
+            if active_targets.len() >= MAX_PENDING_ADMIN_ADDS {
+                panic_with_error!(&env, TrustchainError::LimitExceeded);
+            }
+            active_targets.push_back(new_admin.clone());
+            env.storage()
+                .instance()
+                .set(&DataKey::PendingAdminAddTargets, &active_targets);
+            env.storage().persistent().set(
                 &key,
                 &PendingAdminApproval {
                     proposer: caller.clone(),
                     proposed_at: now,
                 },
             );
+            extend_pending_admin_add_ttl(&env, &key);
             env.events().publish(
                 (Symbol::new(&env, "admin_add_proposed"),),
                 (caller, new_admin),
@@ -451,23 +584,24 @@ impl DisputeResolutionContract {
         }
     }
 
-    /// Issue #115: explicitly withdraw a pending admin-add approval. Only the
-    /// original proposer may cancel it. Cancelling a non-existent approval is a
-    /// no-op so a stale cancellation cannot revert a legitimate governance
-    /// transaction.
+    /// Issue #115 / #216: explicitly withdraw a pending admin-add approval and
+    /// release its pending slot. Only the original proposer may cancel it.
+    /// Cancelling a non-existent approval is a no-op so a stale cancellation
+    /// cannot revert a legitimate governance transaction.
     #[allow(deprecated)] // events().publish() is deprecated in SDK 27.0.0 but still functional; tracked in SOROBAN_SDK_27_MIGRATION.md#event-system-migration (Issue #114)
     pub fn cancel_pending_admin_add(env: Env, caller: Address, new_admin: Address) {
         caller.require_auth();
         let key = DataKey::PendingAdminAdd(new_admin.clone());
         if let Some(pending) = env
             .storage()
-            .instance()
+            .persistent()
             .get::<_, PendingAdminApproval>(&key)
         {
             if pending.proposer != caller {
                 panic_with_error!(&env, TrustchainError::Unauthorized);
             }
-            env.storage().instance().remove(&key);
+            env.storage().persistent().remove(&key);
+            remove_pending_admin_add_target(&env, &new_admin);
             env.events().publish(
                 (Symbol::new(&env, "admin_add_cancelled"),),
                 (caller, new_admin),
@@ -503,12 +637,14 @@ impl DisputeResolutionContract {
         let key = DataKey::PendingAdminAdd(new_admin.clone());
         let pending = env
             .storage()
-            .instance()
+            .persistent()
             .get::<_, PendingAdminApproval>(&key)
             .unwrap_or_else(|| panic_with_error!(&env, TrustchainError::InvalidState));
-        // Issue #115: an expired approval cannot be used to add an admin.
+        // Issue #115 / #216: an expired approval cannot be used to add an
+        // admin and releases its pending slot.
         if pending.is_expired(env.ledger().timestamp()) {
-            env.storage().instance().remove(&key);
+            env.storage().persistent().remove(&key);
+            remove_pending_admin_add_target(&env, &new_admin);
             panic_with_error!(&env, TrustchainError::InvalidState);
         }
         let proposer = pending.proposer;
@@ -532,7 +668,8 @@ impl DisputeResolutionContract {
 
         let mut updated_admin_list = admin_list;
         updated_admin_list.push_back(new_admin.clone());
-        env.storage().instance().remove(&key);
+        env.storage().persistent().remove(&key);
+        remove_pending_admin_add_target(&env, &new_admin);
         env.storage()
             .instance()
             .set(&DataKey::Admin(new_admin.clone()), &true);
@@ -1742,27 +1879,31 @@ impl DisputeResolutionContract {
     /// `DisputeCase.status` to distinguish `Open` from resolved entries.
     ///
     /// No authorization is required.
-    pub fn get_disputes_page(
-        env: Env,
-        offset: u32,
-        limit: u32,
-    ) -> soroban_sdk::Vec<DeliveryId> {
-        let len: u32 = env
-            .storage()
-            .instance()
-            .get(&DataKey::DisputeIndexLen)
-            .unwrap_or(0);
+    pub fn get_disputes_page(env: Env, offset: u32, limit: u32) -> soroban_sdk::Vec<DeliveryId> {
+        let len = read_dispute_index_len(&env);
         let mut out = soroban_sdk::Vec::new(&env);
+        if len == 0 {
+            return out;
+        }
+        if env.storage().persistent().has(&DataKey::DisputeIndexLen) {
+            extend_dispute_index_ttl(&env, &DataKey::DisputeIndexLen);
+        }
         let cap = limit.min(100);
         let end = len.min(offset.saturating_add(cap));
+        let mut loaded: Option<(u32, soroban_sdk::Vec<DeliveryId>)> = None;
         for i in offset.min(len)..end {
-            let page: soroban_sdk::Vec<DeliveryId> = env
-                .storage()
-                .instance()
-                .get(&DataKey::DisputeIndex(i / DISPUTE_INDEX_PAGE))
-                .unwrap_or_else(|| soroban_sdk::Vec::new(&env));
-            if let Some(id) = page.get(i % DISPUTE_INDEX_PAGE) {
-                out.push_back(id);
+            let page_no = i / DISPUTE_INDEX_PAGE;
+            if loaded.as_ref().map(|(n, _)| *n) != Some(page_no) {
+                let (page, is_persistent) = read_dispute_index_page(&env, page_no);
+                if is_persistent && !page.is_empty() {
+                    extend_dispute_index_ttl(&env, &DataKey::DisputeIndex(page_no));
+                }
+                loaded = Some((page_no, page));
+            }
+            if let Some((_, page)) = loaded.as_ref() {
+                if let Some(id) = page.get(i % DISPUTE_INDEX_PAGE) {
+                    out.push_back(id);
+                }
             }
         }
         out
@@ -1772,10 +1913,7 @@ impl DisputeResolutionContract {
     /// increasing).  Combined with `get_disputes_page` this lets callers
     /// paginate the full index without an extra sentinel call.
     pub fn get_dispute_count(env: Env) -> u32 {
-        env.storage()
-            .instance()
-            .get(&DataKey::DisputeIndexLen)
-            .unwrap_or(0)
+        read_dispute_index_len(&env)
     }
 
     pub fn get_dispute(env: Env, delivery_id: DeliveryId) -> DisputeCase {
@@ -1786,19 +1924,44 @@ impl DisputeResolutionContract {
             .unwrap_or_else(|| panic_with_error!(&env, TrustchainError::DeliveryNotFound))
     }
 
+    /// Withdraw a pending high-value resolution proposal for `delivery_id`
+    /// (Issue #217).
+    ///
+    /// Only the original proposer (or any current admin if the proposer is no
+    /// longer on the roster) may cancel the queued verdict. Emits
+    /// `resolution_approval_cancelled` so off-chain observers can track the
+    /// withdrawal before a new verdict is proposed.
+    #[allow(deprecated)] // events().publish() is deprecated in SDK 27.0.0 but still functional; tracked in SOROBAN_SDK_27_MIGRATION.md#event-system-migration (Issue #114)
+    pub fn cancel_pending_resolution(env: Env, caller: Address, delivery_id: DeliveryId) {
+        caller.require_auth();
+        if !Self::is_admin(env.clone(), caller.clone()) {
+            panic_with_error!(&env, TrustchainError::Unauthorized);
+        }
+        let key = DataKey::PendingResolution(delivery_id);
+        if let Some(pending) = env.storage().persistent().get::<_, PendingResolution>(&key) {
+            if pending.approver != caller && Self::is_admin(env.clone(), pending.approver.clone()) {
+                panic_with_error!(&env, TrustchainError::Unauthorized);
+            }
+            env.storage().persistent().remove(&key);
+            env.events().publish(
+                (
+                    Symbol::new(&env, "resolution_approval_cancelled"),
+                    delivery_id,
+                ),
+                (caller, pending.verdict),
+            );
+        }
+    }
+
     /// Return the high-value resolution currently awaiting a second admin
     /// approval for `delivery_id`, or `None` when nothing is pending
     /// (Issue #114).
     ///
     /// The returned `PendingResolution` carries the first approver and the
     /// exact queued verdict, so a second admin can inspect the outcome they
-    /// are about to co-sign — and detect a proposal that changed since they
-    /// last looked — before calling the matching resolution entry point.
+    /// are about to co-sign before calling the matching resolution entry point.
     /// Read-only and requires no authorization.
-    pub fn get_pending_resolution(
-        env: Env,
-        delivery_id: DeliveryId,
-    ) -> Option<PendingResolution> {
+    pub fn get_pending_resolution(env: Env, delivery_id: DeliveryId) -> Option<PendingResolution> {
         env.storage()
             .persistent()
             .get(&DataKey::PendingResolution(delivery_id))
