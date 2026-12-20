@@ -254,7 +254,7 @@ fn test_tier_bronze() {
     client.register_driver(&driver);
 
     client.increase_reputation(&delivery_contract, &driver, &1u64, &1000u32, &false);
-    client.decrease_reputation(&delivery_contract, &driver, &1u64, &15u32, &None);
+    client.decrease_reputation(&delivery_contract, &driver, &2u64, &15u32, &None);
     let tier = client.get_driver_tier(&driver);
     assert_eq!(tier, DriverTier::Bronze);
 }
@@ -275,8 +275,8 @@ fn test_tier_gold() {
     let driver = Address::generate(&env);
     client.register_driver(&driver);
 
-    for _ in 0..5 {
-        client.increase_reputation(&delivery_contract, &driver, &1u64, &1000u32, &false);
+    for i in 0..5 {
+        client.increase_reputation(&delivery_contract, &driver, &(i as u64), &1000u32, &false);
     }
     let tier = client.get_driver_tier(&driver);
     assert_eq!(tier, DriverTier::Gold);
@@ -288,8 +288,8 @@ fn test_tier_boundary_exact() {
     let driver = Address::generate(&env);
     client.register_driver(&driver);
 
-    for _ in 0..5 {
-        client.increase_reputation(&delivery_contract, &driver, &1u64, &1000u32, &false);
+    for i in 0..5 {
+        client.increase_reputation(&delivery_contract, &driver, &(i as u64), &1000u32, &false);
     }
     let profile = client.get_driver_profile(&driver);
     assert_eq!(profile.reputation_score, 75);
@@ -313,15 +313,17 @@ fn drive_score_to(
     if target >= start {
         // +5 per light, non-fragile delivery; overshoot then trim the excess.
         let mut score = start;
+        let mut delivery_id: u64 = 1000;
         while score < target {
-            client.increase_reputation(authorized, driver, &0u64, &1000u32, &false);
+            client.increase_reputation(authorized, driver, &delivery_id, &1000u32, &false);
+            delivery_id += 1;
             score += 5;
         }
         if score > target {
-            client.decrease_reputation(authorized, driver, &0u64, &(score - target), &None);
+            client.decrease_reputation(authorized, driver, &delivery_id, &(score - target), &None);
         }
     } else {
-        client.decrease_reputation(authorized, driver, &0u64, &(start - target), &None);
+        client.decrease_reputation(authorized, driver, &999u64, &(start - target), &None);
     }
     assert_eq!(
         client.get_driver_profile(driver).reputation_score,
@@ -422,8 +424,8 @@ fn test_reputation_accumulation() {
     let driver = Address::generate(&env);
     client.register_driver(&driver);
 
-    for _ in 0..10 {
-        client.increase_reputation(&delivery_contract, &driver, &1u64, &1000u32, &false);
+    for i in 0..10 {
+        client.increase_reputation(&delivery_contract, &driver, &(i as u64), &1000u32, &false);
     }
     let profile = client.get_driver_profile(&driver);
     assert_eq!(profile.reputation_score, 100);
@@ -533,6 +535,10 @@ fn test_dispute_contract_getter_round_trip_and_unauthorized_setter() {
     }
 
     client.set_dispute_contract(&admin, &dispute_contract);
+    env.ledger().set_timestamp(
+        env.ledger().timestamp() + shared_types::PEER_CONTRACT_CHANGE_TIMELOCK_SECONDS,
+    );
+    client.confirm_dispute_contract();
     assert_eq!(client.get_dispute_contract(), dispute_contract);
 }
 
@@ -553,11 +559,23 @@ fn test_admin_can_repoint_cross_contracts() {
     );
     client.confirm_delivery_contract();
     client.set_dispute_contract(&admin, &new_dispute_contract);
+    env.ledger().set_timestamp(
+        env.ledger().timestamp() + shared_types::PEER_CONTRACT_CHANGE_TIMELOCK_SECONDS,
+    );
+    client.confirm_dispute_contract();
     // Repointing the canonical addresses doesn't implicitly authorize them —
     // the allowlist is a separate, explicitly-managed mechanism (see init's
     // comment on why it exists) so they must be authorized here too.
     client.set_authorized_contract(&admin, &new_delivery_contract, &true);
+    env.ledger().set_timestamp(
+        env.ledger().timestamp() + shared_types::PEER_CONTRACT_CHANGE_TIMELOCK_SECONDS,
+    );
+    client.confirm_authorized_contract(&new_delivery_contract);
     client.set_authorized_contract(&admin, &new_dispute_contract, &true);
+    env.ledger().set_timestamp(
+        env.ledger().timestamp() + shared_types::PEER_CONTRACT_CHANGE_TIMELOCK_SECONDS,
+    );
+    client.confirm_authorized_contract(&new_dispute_contract);
 
     assert_eq!(client.get_delivery_contract(), new_delivery_contract);
     assert_eq!(client.get_dispute_contract(), new_dispute_contract);
@@ -605,6 +623,10 @@ fn test_set_dispute_contract_publishes_event() {
     let new_contract = Address::generate(&env);
 
     client.set_dispute_contract(&admin, &new_contract);
+    env.ledger().set_timestamp(
+        env.ledger().timestamp() + shared_types::PEER_CONTRACT_CHANGE_TIMELOCK_SECONDS,
+    );
+    client.confirm_dispute_contract();
     assert_last_topic(&env, "dispute_contract_updated");
 }
 
@@ -653,6 +675,10 @@ fn test_authorized_third_contract_can_update_reputation() {
 
     // Grant authorization.
     client.set_authorized_contract(&admin, &third_contract, &true);
+    env.ledger().set_timestamp(
+        env.ledger().timestamp() + shared_types::PEER_CONTRACT_CHANGE_TIMELOCK_SECONDS,
+    );
+    client.confirm_authorized_contract(&third_contract);
     assert!(client.is_authorized_contract(&third_contract));
 
     // Now both directions should succeed.
@@ -718,7 +744,7 @@ fn test_delivery_rotation_moves_authorization() {
 
     // New peer can drive every reputation entry point.
     client.increase_reputation(&new_delivery, &driver, &1u64, &1000u32, &false);
-    client.decrease_reputation(&new_delivery, &driver, &2u32);
+    client.decrease_reputation(&new_delivery, &driver, &2u64, &2u32, &None);
     client.award_reputation(&new_delivery, &driver, &3u32);
     assert_eq!(client.get_driver_profile(&driver).reputation_score, 56);
 
@@ -728,7 +754,7 @@ fn test_delivery_rotation_moves_authorization() {
         Err(Ok(err)) => assert_eq!(err, TrustchainError::Unauthorized.into()),
         _ => panic!("Expected retired delivery peer to fail increase_reputation"),
     }
-    let dec = client.try_decrease_reputation(&old_delivery, &driver, &5u32);
+    let dec = client.try_decrease_reputation(&old_delivery, &driver, &3u64, &5u32, &None);
     match dec {
         Err(Ok(err)) => assert_eq!(err, TrustchainError::Unauthorized.into()),
         _ => panic!("Expected retired delivery peer to fail decrease_reputation"),
@@ -751,6 +777,10 @@ fn test_dispute_rotation_moves_authorization() {
 
     let new_dispute = Address::generate(&env);
     client.set_dispute_contract(&admin, &new_dispute);
+    env.ledger().set_timestamp(
+        env.ledger().timestamp() + shared_types::PEER_CONTRACT_CHANGE_TIMELOCK_SECONDS,
+    );
+    client.confirm_dispute_contract();
 
     // Allowlist agrees with the active peer address.
     assert!(client.is_authorized_contract(&new_dispute));
@@ -758,7 +788,7 @@ fn test_dispute_rotation_moves_authorization() {
 
     // New peer can drive every reputation entry point.
     client.increase_reputation(&new_dispute, &driver, &1u64, &1000u32, &false);
-    client.decrease_reputation(&new_dispute, &driver, &2u32);
+    client.decrease_reputation(&new_dispute, &driver, &2u64, &2u32, &None);
     client.award_reputation(&new_dispute, &driver, &3u32);
     assert_eq!(client.get_driver_profile(&driver).reputation_score, 56);
 
@@ -768,7 +798,7 @@ fn test_dispute_rotation_moves_authorization() {
         Err(Ok(err)) => assert_eq!(err, TrustchainError::Unauthorized.into()),
         _ => panic!("Expected retired dispute peer to fail increase_reputation"),
     }
-    let dec = client.try_decrease_reputation(&old_dispute, &driver, &5u32);
+    let dec = client.try_decrease_reputation(&old_dispute, &driver, &3u64, &5u32, &None);
     match dec {
         Err(Ok(err)) => assert_eq!(err, TrustchainError::Unauthorized.into()),
         _ => panic!("Expected retired dispute peer to fail decrease_reputation"),
@@ -983,6 +1013,12 @@ fn test_set_and_is_authorized_contract_roundtrip() {
     assert!(!client.is_authorized_contract(&contract_addr));
 
     client.set_authorized_contract(&admin, &contract_addr, &true);
+    // Grant is pending until the timelock elapses.
+    assert!(!client.is_authorized_contract(&contract_addr));
+    env.ledger().set_timestamp(
+        env.ledger().timestamp() + shared_types::PEER_CONTRACT_CHANGE_TIMELOCK_SECONDS,
+    );
+    client.confirm_authorized_contract(&contract_addr);
     assert!(client.is_authorized_contract(&contract_addr));
 
     client.set_authorized_contract(&admin, &contract_addr, &false);
@@ -1005,8 +1041,8 @@ fn test_is_eligible_for_enterprise_at_threshold() {
     let driver = Address::generate(&env);
     client.register_driver(&driver);
 
-    for _ in 0..5 {
-        client.increase_reputation(&delivery_contract, &driver, &1u64, &1000u32, &false);
+    for i in 0..5 {
+        client.increase_reputation(&delivery_contract, &driver, &(i as u64), &1000u32, &false);
     }
     let profile = client.get_driver_profile(&driver);
     assert_eq!(profile.reputation_score, 75);
@@ -1019,8 +1055,8 @@ fn test_is_eligible_for_enterprise_above_threshold() {
     let driver = Address::generate(&env);
     client.register_driver(&driver);
 
-    for _ in 0..6 {
-        client.increase_reputation(&delivery_contract, &driver, &1u64, &1000u32, &false);
+    for i in 0..6 {
+        client.increase_reputation(&delivery_contract, &driver, &(i as u64), &1000u32, &false);
     }
     let profile = client.get_driver_profile(&driver);
     assert!(profile.reputation_score > 75);

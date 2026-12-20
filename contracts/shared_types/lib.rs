@@ -41,6 +41,11 @@ pub enum TrustchainError {
     NoPendingContractChange = 14,
     /// A peer-contract address change is still within its review period.
     ContractChangeTimelockNotElapsed = 15,
+    /// A supplied address is invalid (self-referential, duplicate, or
+    /// conflicts with an existing role address).
+    InvalidAddress = 16,
+    /// No pending admin handover is queued for acceptance or cancellation.
+    NoPendingAdmin = 17,
 }
 
 /// Review window applied to changes of cross-contract dependencies.
@@ -786,9 +791,11 @@ pub struct ReputationIncreasedEvent {
     pub delivery_id: u64,
     /// Points added to the driver's reputation score.
     pub points: u32,
-    /// The actual score delta applied after clamping.
+    /// Actual change applied after the `MAX_REPUTATION` ceiling was enforced.
+    /// Equal to `points` unless the score was already near the cap, in which
+    /// case it is the residual headroom consumed.
     pub applied_delta: u32,
-    /// Driver's reputation score after the increase.
+    /// Driver's reputation score after the increase was applied.
     pub new_score: u32,
 }
 
@@ -822,9 +829,10 @@ pub struct ReputationAwardedEvent {
     pub driver: Address,
     /// Points added to the driver's reputation score (post-cap value may be lower).
     pub points: u32,
-    /// The actual score delta applied after clamping.
+    /// Actual change applied after the `MAX_REPUTATION` ceiling was enforced.
+    /// Equal to `points` unless the score was already near the cap.
     pub applied_delta: u32,
-    /// Driver's reputation score after the award.
+    /// Driver's reputation score after the award was applied.
     pub new_score: u32,
 }
 
@@ -927,6 +935,8 @@ pub enum StorageKey {
     DriverProfile(Address),
     /// Instance storage for protocol-wide configuration.
     ProtocolConfig,
+    /// Instance storage for a pending admin handover candidate address.
+    PendingAdmin,
 }
 
 pub fn delivery_key(id: impl Into<DeliveryId>) -> StorageKey {

@@ -383,7 +383,7 @@ fn test_execute_settlement_swap_requires_initialization() {
     let recipient = Address::generate(&env);
 
     let result =
-        client.try_execute_settlement_swap(&caller, &token, &token, &recipient, &100i128, &90i128, &env.ledger().timestamp());
+        client.try_execute_settlement_swap(&caller, &1u64, &caller, &token, &token, &recipient, &100i128, &90i128, &env.ledger().timestamp());
     match result {
         Err(Ok(err)) => assert_eq!(err, TrustchainError::NotInitialized.into()),
         _ => panic!("Expected NotInitialized from un-initialized execute_settlement_swap"),
@@ -413,7 +413,7 @@ fn test_execute_settlement_swap_rejects_non_escrow_caller() {
     let recipient = Address::generate(&env);
 
     let result = client
-        .try_execute_settlement_swap(&intruder, &token, &token, &recipient, &100i128, &90i128, &env.ledger().timestamp());
+        .try_execute_settlement_swap(&intruder, &1u64, &intruder, &token, &token, &recipient, &100i128, &90i128, &env.ledger().timestamp());
     match result {
         Err(Ok(err)) => assert_eq!(err, TrustchainError::Unauthorized.into()),
         _ => panic!("Expected Unauthorized for a non-escrow caller"),
@@ -530,6 +530,8 @@ fn test_execute_settlement_swap_revokes_router_allowance_on_success() {
 
     client.execute_settlement_swap(
         &f.escrow,
+        &1u64,
+        &f.recipient,
         &f.from_token,
         &f.to_token,
         &f.recipient,
@@ -555,6 +557,8 @@ fn test_execute_settlement_swap_partial_consumption_leaves_no_allowance() {
 
     let result = client.try_execute_settlement_swap(
         &f.escrow,
+        &1u64,
+        &f.recipient,
         &f.from_token,
         &f.to_token,
         &f.recipient,
@@ -582,6 +586,8 @@ fn test_execute_settlement_swap_full_balance_then_insufficient_balance() {
 
     client.execute_settlement_swap(
         &f.escrow,
+        &1u64,
+        &f.recipient,
         &f.from_token,
         &f.to_token,
         &f.recipient,
@@ -595,6 +601,8 @@ fn test_execute_settlement_swap_full_balance_then_insufficient_balance() {
 
     let result = client.try_execute_settlement_swap(
         &f.escrow,
+        &2u64,
+        &f.recipient,
         &f.from_token,
         &f.to_token,
         &f.recipient,
