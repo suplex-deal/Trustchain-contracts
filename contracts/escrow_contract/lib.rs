@@ -607,12 +607,19 @@ fn payout_driver(
 
     if !payout_was_snapshotted {
         if let (Some(fleet_addr), Some(fid)) = (fleet_management_addr, fleet_id) {
-            let treasury: Address = env.invoke_contract(
+            let routing: FleetPayoutRouting = env.invoke_contract(
                 fleet_addr,
                 &Symbol::new(env, "get_payout_address"),
                 soroban_sdk::vec![env, driver.into_val(env), fid.into_val(env)],
             );
-            payout_address = treasury;
+            match routing {
+                FleetPayoutRouting::Treasury(treasury) => payout_address = treasury,
+                FleetPayoutRouting::Driver(addr) => payout_address = addr,
+                // Unresolvable at settlement time: the snapshot should have
+                // caught this at creation time, but if it reaches here fall
+                // through to the driver address already in payout_address.
+                FleetPayoutRouting::Unresolvable(_) => {}
+            }
         }
     }
 
@@ -1024,6 +1031,13 @@ pub enum EscrowError {
     /// Escrow creation was attempted with no active delivery contract while
     /// standalone mode is disabled.
     DeliveryContractNotConfigured = 311,
+    /// `create_escrow` / `create_escrows_batch` called `get_payout_address`
+    /// for a fleet-linked escrow and received `PayoutRouting::Unresolvable`
+    /// (Issue #229): the driver's membership record is Active but the fleet
+    /// profile is missing. The escrow creation is refused; retry after the
+    /// profile is restored rather than snapshotting a temporary failure as a
+    /// permanent direct-to-driver payout.
+    FleetPayoutUnresolvable = 312,
 }
 
 #[contracttype]
@@ -1094,6 +1108,24 @@ pub struct SettlementContractChangeProposed {
 pub struct VolumeTier {
     pub volume_threshold: u32,
     pub discount_bps: u32,
+}
+
+/// Local mirror of `fleet_management_contract::PayoutRouting` (Issue #229).
+///
+/// Cross-contract return values are decoded via XDR, so the receiver must
+/// declare the same `contracttype` shape. This enum must stay in sync with
+/// the fleet contract definition; any variant added there must be added here
+/// too before the escrow contract calls `get_payout_address`.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum FleetPayoutRouting {
+    /// Active fleet membership — route payout to the fleet treasury.
+    Treasury(Address),
+    /// No active fleet relationship — route directly to the driver.
+    Driver(Address),
+    /// Active membership but fleet profile is currently unavailable; do not
+    /// snapshot this as a payout address.
+    Unresolvable(Address),
 }
 
 #[contract]
@@ -1644,14 +1676,27 @@ impl EscrowContract {
         // delivery record. Fails closed when no delivery contract is active
         // unless standalone mode was explicitly enabled.
         verify_delivery(&env, delivery_id, &sender, &recipient, &driver);
+        // Issue #229: resolve payout routing before any funds move. An
+        // Unresolvable outcome (active membership, missing fleet profile) must
+        // abort the escrow creation rather than silently snapshotting the
+        // driver — that would permanently fix a lookup failure as a
+        // direct-to-driver payout even though the fleet still considers the
+        // member active.
         let payout_address: Option<Address> = if let (Some(fleet_addr), Some(fid)) =
             (get_fleet_management_contract(&env), fleet_id)
         {
-            Some(env.invoke_contract(
+            let routing: FleetPayoutRouting = env.invoke_contract(
                 &fleet_addr,
                 &Symbol::new(&env, "get_payout_address"),
                 soroban_sdk::vec![&env, driver.clone().into_val(&env), fid.into_val(&env)],
-            ))
+            );
+            match routing {
+                FleetPayoutRouting::Treasury(treasury) => Some(treasury),
+                FleetPayoutRouting::Driver(_) => None,
+                FleetPayoutRouting::Unresolvable(_) => {
+                    panic_with_error!(&env, EscrowError::FleetPayoutUnresolvable);
+                }
+            }
         } else {
             None
         };
@@ -1835,11 +1880,14 @@ impl EscrowContract {
                 // funds routed to their new fleet instead of the one that was
                 // active at the time the escrow was locked — breaking accounting
                 // invariants and diverging from create_escrow behaviour.
+                // Issue #229: same typed-routing check as create_escrow —
+                // Unresolvable panics so the batch aborts rather than
+                // silently snapshotting the driver.
                 let payout_address: Option<Address> =
                     if let (Some(fleet_addr), Some(fid)) =
                         (get_fleet_management_contract(&env), fleet_id)
                     {
-                        Some(env.invoke_contract(
+                        let routing: FleetPayoutRouting = env.invoke_contract(
                             &fleet_addr,
                             &Symbol::new(&env, "get_payout_address"),
                             soroban_sdk::vec![
@@ -1847,7 +1895,14 @@ impl EscrowContract {
                                 driver.clone().into_val(&env),
                                 fid.into_val(&env),
                             ],
-                        ))
+                        );
+                        match routing {
+                            FleetPayoutRouting::Treasury(treasury) => Some(treasury),
+                            FleetPayoutRouting::Driver(_) => None,
+                            FleetPayoutRouting::Unresolvable(_) => {
+                                panic_with_error!(&env, EscrowError::FleetPayoutUnresolvable);
+                            }
+                        }
                     } else {
                         None
                     };

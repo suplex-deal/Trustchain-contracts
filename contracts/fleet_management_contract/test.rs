@@ -1016,7 +1016,7 @@ fn test_get_payout_address_returns_treasury_for_active_driver() {
     client.accept_fleet_invite(&fleet_id, &driver);
 
     let payout = client.get_payout_address(&driver, &fleet_id);
-    assert_eq!(payout, treasury);
+    assert_eq!(payout, PayoutRouting::Treasury(treasury));
 }
 
 #[test]
@@ -1027,7 +1027,7 @@ fn test_get_payout_address_returns_driver_when_not_in_fleet() {
     let driver = Address::generate(&env);
     // Driver has no record in the fleet.
     let payout = client.get_payout_address(&driver, &fleet_id);
-    assert_eq!(payout, driver);
+    assert_eq!(payout, PayoutRouting::Driver(driver));
 }
 
 #[test]
@@ -1040,7 +1040,7 @@ fn test_get_payout_address_returns_driver_for_pending_invite() {
     // Invite is Pending — not yet accepted.
 
     let payout = client.get_payout_address(&driver, &fleet_id);
-    assert_eq!(payout, driver);
+    assert_eq!(payout, PayoutRouting::Driver(driver));
 }
 
 #[test]
@@ -1055,11 +1055,15 @@ fn test_get_payout_address_returns_driver_after_removal() {
 
     // After removal the driver should receive their own address.
     let payout = client.get_payout_address(&driver, &fleet_id);
-    assert_eq!(payout, driver);
+    assert_eq!(payout, PayoutRouting::Driver(driver));
 }
 
+/// Issue #229: a missing fleet profile while membership is Active is an
+/// unresolvable lookup failure, not an intentional fallback. The routing
+/// must return `PayoutRouting::Unresolvable` so callers can distinguish it
+/// from a deliberate driver fallback and refuse to snapshot it.
 #[test]
-fn test_get_payout_address_falls_back_when_fleet_profile_is_missing() {
+fn test_get_payout_address_returns_unresolvable_when_fleet_profile_is_missing() {
     let (env, client, _admin) = setup_test();
     let (fleet_id, owner, _treasury) = register_fleet(&env, &client);
     let driver = Address::generate(&env);
@@ -1071,22 +1075,18 @@ fn test_get_payout_address_falls_back_when_fleet_profile_is_missing() {
         env.storage().persistent().remove(&DataKey::Fleet(fleet_id));
     });
 
-    assert_eq!(client.get_payout_address(&driver, &fleet_id), driver);
-    let last_event = last_event(&env);
-    let topic: Symbol = Symbol::try_from_val(&env, &last_event.1.get(0).unwrap()).unwrap();
-    assert_eq!(topic, Symbol::new(&env, "payout_routing_fallback"));
-    let event: PayoutRoutingFallbackEvent =
-        PayoutRoutingFallbackEvent::try_from_val(&env, &last_event.2).unwrap();
-    assert_eq!(event.fleet_id, fleet_id);
-    assert_eq!(event.driver, driver);
+    // Membership is Active but the fleet profile is gone — Unresolvable, not Driver.
+    assert_eq!(
+        client.get_payout_address(&driver, &fleet_id),
+        PayoutRouting::Unresolvable(driver),
+    );
 }
 
-/// Regression: an *inactive* (deactivated) fleet profile is a routing
-/// fallback too, and must publish `payout_routing_fallback` just like the
-/// missing-profile case above — previously it returned the driver address
-/// silently.
+/// Issue #229 / #126: an intentionally deactivated fleet produces a
+/// `PayoutRouting::Driver` outcome (deliberate policy, distinguishable from
+/// `Unresolvable`). No event is emitted from `get_payout_address`.
 #[test]
-fn test_get_payout_address_falls_back_when_fleet_is_deactivated() {
+fn test_get_payout_address_returns_driver_when_fleet_is_deactivated() {
     let (env, client, _admin) = setup_test();
     let (fleet_id, owner, _treasury) = register_fleet(&env, &client);
     let driver = Address::generate(&env);
@@ -1097,16 +1097,11 @@ fn test_get_payout_address_falls_back_when_fleet_is_deactivated() {
     client.deactivate_fleet(&owner, &fleet_id);
     assert!(!client.get_fleet(&fleet_id).active);
 
-    // The driver is still an active fleet member, but the fleet itself is
-    // inactive, so payouts fall back to the driver — with the event emitted.
-    assert_eq!(client.get_payout_address(&driver, &fleet_id), driver);
-    let last_event = last_event(&env);
-    let topic: Symbol = Symbol::try_from_val(&env, &last_event.1.get(0).unwrap()).unwrap();
-    assert_eq!(topic, Symbol::new(&env, "payout_routing_fallback"));
-    let event: PayoutRoutingFallbackEvent =
-        PayoutRoutingFallbackEvent::try_from_val(&env, &last_event.2).unwrap();
-    assert_eq!(event.fleet_id, fleet_id);
-    assert_eq!(event.driver, driver);
+    // The fleet is intentionally deactivated — driver fallback is deliberate.
+    assert_eq!(
+        client.get_payout_address(&driver, &fleet_id),
+        PayoutRouting::Driver(driver),
+    );
 }
 
 // ── Issue #110 tests — set_identity_contract coverage ─────────────────────────
@@ -1213,7 +1208,7 @@ fn test_get_payout_address_treasury_updates_are_reflected_after_confirmation() {
     client.confirm_fleet_treasury_update(&fleet_id);
 
     let payout = client.get_payout_address(&driver, &fleet_id);
-    assert_eq!(payout, new_treasury);
+    assert_eq!(payout, PayoutRouting::Treasury(new_treasury));
 }
 
 #[test]
@@ -1231,7 +1226,7 @@ fn test_get_payout_address_uses_old_treasury_during_timelock_delay() {
     // Still within the timelock delay — payouts must keep routing to the
     // old treasury until the change is confirmed.
     let payout = client.get_payout_address(&driver, &fleet_id);
-    assert_eq!(payout, old_treasury);
+    assert_eq!(payout, PayoutRouting::Treasury(old_treasury));
 }
 
 #[test]
@@ -1251,9 +1246,9 @@ fn test_get_payout_address_multiple_drivers_same_fleet() {
     client.accept_fleet_invite(&fleet_id, &driver_a);
     client.accept_fleet_invite(&fleet_id, &driver_b);
 
-    assert_eq!(client.get_payout_address(&driver_a, &fleet_id), treasury);
-    assert_eq!(client.get_payout_address(&driver_b, &fleet_id), treasury);
-    assert_eq!(client.get_payout_address(&driver_c, &fleet_id), driver_c);
+    assert_eq!(client.get_payout_address(&driver_a, &fleet_id), PayoutRouting::Treasury(treasury.clone()));
+    assert_eq!(client.get_payout_address(&driver_b, &fleet_id), PayoutRouting::Treasury(treasury));
+    assert_eq!(client.get_payout_address(&driver_c, &fleet_id), PayoutRouting::Driver(driver_c));
 }
 
 // ── Issue #71 multi-signature tests ───────────────────────────────────────────
@@ -1804,7 +1799,7 @@ fn test_escrow_payout_routes_through_fleet_treasury() {
     );
     assert_eq!(
         fleet_client.get_payout_address(&driver, &fleet_id),
-        fleet_treasury
+        PayoutRouting::Treasury(fleet_treasury)
     );
 
     let sender = Address::generate(&env);
@@ -2049,11 +2044,11 @@ fn test_get_payout_address_falls_back_to_driver_after_deactivation() {
     client.accept_fleet_invite(&fleet_id, &driver);
 
     // Active driver in an active fleet routes to the treasury.
-    assert_eq!(client.get_payout_address(&driver, &fleet_id), treasury);
+    assert_eq!(client.get_payout_address(&driver, &fleet_id), PayoutRouting::Treasury(treasury));
 
     // Once the fleet is deactivated, payouts fall back to the driver's own address.
     client.deactivate_fleet(&owner, &fleet_id);
-    assert_eq!(client.get_payout_address(&driver, &fleet_id), driver);
+    assert_eq!(client.get_payout_address(&driver, &fleet_id), PayoutRouting::Driver(driver));
 }
 
 // ── Issue #442 — paginated roster enumeration ────────────────────────────────
