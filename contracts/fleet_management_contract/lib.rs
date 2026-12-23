@@ -42,6 +42,8 @@ pub const PEER_CONTRACT_CHANGE_TIMELOCK_SECONDS: u64 = 3 * 24 * 60 * 60; // 3 da
 /// ledger timestamp at which `add_driver_to_fleet` issued it. Once elapsed,
 /// `accept_fleet_invite` fails with `FleetError::InviteExpired` and
 /// `get_driver_fleet_status` reports `DriverFleetStatus::Expired`.
+/// Declared alongside `InviteExpiry(u64, Address)` in `DataKey` and
+/// `InviteExpired` in `FleetError` (Issue #270).
 pub const INVITE_ACCEPTANCE_WINDOW_SECONDS: u64 = 7 * 24 * 60 * 60; // 7 days
 
 // The invite records are extended to `LEDGER_TTL_EXTEND_TO` ledgers when
