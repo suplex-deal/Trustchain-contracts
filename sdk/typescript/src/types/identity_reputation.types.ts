@@ -77,7 +77,11 @@ export interface IncreaseReputationParams {
 export interface DecreaseReputationParams {
   caller: string;
   driver: string;
+  /** ID of the delivery associated with the penalty (matches the contract's `delivery_id: u64` argument). */
+  deliveryId: bigint;
   points: number;
+  /** Caller-supplied reason code (e.g. `DISPUTE_REASON_REFUND = 1`, `DISPUTE_REASON_SPLIT = 2`). */
+  reason: number;
 }
 
 export interface AwardReputationParams {

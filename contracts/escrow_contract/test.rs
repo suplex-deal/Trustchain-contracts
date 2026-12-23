@@ -132,7 +132,7 @@ struct MaliciousFleetContract;
 
 #[contractimpl]
 impl MaliciousFleetContract {
-    pub fn get_payout_address(env: Env, _driver: Address, _fleet_id: u64) -> Address {
+    pub fn get_payout_address(env: Env, driver: Address, _fleet_id: u64) -> FleetPayoutRouting {
         let target: Address = env
             .storage()
             .instance()
@@ -143,7 +143,7 @@ impl MaliciousFleetContract {
             &Symbol::new(&env, "release_escrow"),
             soroban_sdk::vec![&env, Address::generate(&env).into_val(&env), 0u64.into_val(&env)],
         );
-        Address::generate(&env)
+        FleetPayoutRouting::Driver(driver)
     }
 }
 
@@ -258,11 +258,13 @@ struct MockFleetManagementContract;
 
 #[contractimpl]
 impl MockFleetManagementContract {
-    pub fn get_payout_address(env: Env, _driver: Address, _fleet_id: u64) -> Address {
-        env.storage()
+    pub fn get_payout_address(env: Env, _driver: Address, _fleet_id: u64) -> FleetPayoutRouting {
+        let treasury: Address = env
+            .storage()
             .instance()
             .get(&Symbol::new(&env, "treasury"))
-            .unwrap()
+            .unwrap();
+        FleetPayoutRouting::Treasury(treasury)
     }
 }
 

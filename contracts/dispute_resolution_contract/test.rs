@@ -3634,3 +3634,109 @@ fn test_integration_force_resolve_dispute_applies_custom_split_penalty() {
     assert_eq!(profile.reputation_score, 38); // 50 - custom 12
     assert_eq!(profile.deliveries_completed, 0);
 }
+
+// ── Issue #228 — get_disputes_page index-page caching ─────────────────────────
+
+/// Directly write dispute index entries into contract storage, mirroring
+/// what `dispute_index_push` does, so the page-listing tests do not need the
+/// full multi-contract raise_dispute setup.
+fn populate_dispute_index(env: &Env, contract_id: &Address, ids: &[u64]) {
+    env.as_contract(contract_id, || {
+        let mut len: u32 = env
+            .storage()
+            .persistent()
+            .get(&DataKey::DisputeIndexLen)
+            .unwrap_or(0);
+        for &id in ids {
+            let page_no = len / DISPUTE_INDEX_PAGE;
+            let page_key = DataKey::DisputeIndex(page_no);
+            let mut page: soroban_sdk::Vec<DeliveryId> = env
+                .storage()
+                .persistent()
+                .get(&page_key)
+                .unwrap_or_else(|| soroban_sdk::Vec::new(env));
+            page.push_back(DeliveryId::from(id));
+            env.storage().persistent().set(&page_key, &page);
+            len += 1;
+            env.storage()
+                .persistent()
+                .set(&DataKey::DisputeIndexLen, &len);
+        }
+    });
+}
+
+/// Issue #228 acceptance criterion 1: multiple IDs that share a single
+/// index page are returned correctly by `get_disputes_page`.
+#[test]
+fn test_get_disputes_page_multiple_ids_single_page() {
+    let (env, _admin, _sender, _recipient, _driver, _delivery_id, _escrow_id, dispute_client) =
+        setup_test();
+
+    // Populate three IDs — all on page 0 (page size is 64).
+    let ids: &[u64] = &[10, 20, 30];
+    populate_dispute_index(&env, &dispute_client.address, ids);
+
+    let page = dispute_client.get_disputes_page(&0, &10);
+
+    assert_eq!(page.len(), 3, "expected all three IDs on the same page");
+    assert_eq!(u64::from(page.get(0).unwrap()), 10);
+    assert_eq!(u64::from(page.get(1).unwrap()), 20);
+    assert_eq!(u64::from(page.get(2).unwrap()), 30);
+}
+
+/// Issue #228 acceptance criterion 2 & 3: a query that crosses a page
+/// boundary returns the same IDs in insertion order.
+///
+/// DISPUTE_INDEX_PAGE is 64. We place 65 IDs so that ID 0..63 sit on page 0
+/// and ID 64 sits on page 1. A `get_disputes_page(0, 65)` must span both.
+#[test]
+fn test_get_disputes_page_crossing_page_boundary() {
+    let (env, _admin, _sender, _recipient, _driver, _delivery_id, _escrow_id, dispute_client) =
+        setup_test();
+
+    // Insert 65 IDs: 1, 2, …, 65. IDs 1-64 → page 0, ID 65 → page 1.
+    let ids: [u64; 65] = {
+        let mut arr = [0u64; 65];
+        for i in 0..65 {
+            arr[i] = (i + 1) as u64;
+        }
+        arr
+    };
+    populate_dispute_index(&env, &dispute_client.address, &ids);
+
+    let page = dispute_client.get_disputes_page(&0, &100);
+
+    assert_eq!(page.len(), 65, "all 65 IDs must be returned across both pages");
+    // First element: ID 1 (offset 0 of page 0).
+    assert_eq!(u64::from(page.get(0).unwrap()), 1);
+    // 64th element: ID 64 (last of page 0, offset 63).
+    assert_eq!(u64::from(page.get(63).unwrap()), 64);
+    // 65th element: ID 65 (first of page 1, offset 64).
+    assert_eq!(u64::from(page.get(64).unwrap()), 65);
+}
+
+/// Issue #228: a mid-index offset that lands inside page 0 and runs into
+/// page 1 preserves order across the boundary.
+#[test]
+fn test_get_disputes_page_offset_spans_boundary() {
+    let (env, _admin, _sender, _recipient, _driver, _delivery_id, _escrow_id, dispute_client) =
+        setup_test();
+
+    let ids: [u64; 66] = {
+        let mut arr = [0u64; 66];
+        for i in 0..66 {
+            arr[i] = (i + 1) as u64;
+        }
+        arr
+    };
+    populate_dispute_index(&env, &dispute_client.address, &ids);
+
+    // Start at offset 62 → returns IDs 63, 64, 65, 66 (straddles boundary).
+    let page = dispute_client.get_disputes_page(&62, &10);
+
+    assert_eq!(page.len(), 4);
+    assert_eq!(u64::from(page.get(0).unwrap()), 63);
+    assert_eq!(u64::from(page.get(1).unwrap()), 64);
+    assert_eq!(u64::from(page.get(2).unwrap()), 65);
+    assert_eq!(u64::from(page.get(3).unwrap()), 66);
+}

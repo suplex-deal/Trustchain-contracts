@@ -350,6 +350,34 @@ pub struct PendingTreasuryChange {
     pub activates_at: u64,
 }
 
+/// Typed outcome of a payout-address lookup (Issue #229).
+///
+/// Callers must handle all three variants explicitly:
+///
+/// - `Treasury(addr)` — the driver is an active member of an active fleet;
+///   escrow should snapshot `addr` as the payout destination.
+/// - `Driver(addr)` — the driver is not in an active-fleet relationship
+///   (not invited, not active, or fleet is intentionally deactivated);
+///   routing directly to the driver is a deliberate fallback.
+/// - `Unresolvable(driver)` — the driver's membership record shows `Active`
+///   but the fleet profile is absent, indicating a temporary storage failure
+///   or partial archival.  The driver address is returned so callers can
+///   surface it, but snapshotting it would silently fix a lookup failure as
+///   a permanent direct-to-driver payout even though the fleet still
+///   considers the member active.  Callers must not snapshot an `Unresolvable`
+///   outcome; they should retry after the profile is restored.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PayoutRouting {
+    /// Active fleet membership — route payout to the fleet treasury.
+    Treasury(Address),
+    /// No active fleet relationship — route directly to the driver.
+    Driver(Address),
+    /// Active membership but fleet profile is currently unavailable; the
+    /// driver address is returned as a reference only.  Do not snapshot.
+    Unresolvable(Address),
+}
+
 /// Persistent storage keys for the fleet management contract.
 #[contracttype]
 #[derive(Clone)]
@@ -1632,20 +1660,25 @@ impl FleetManagementContract {
 
     // ── Issue #72 — get_payout_address ───────────────────────────────────────
 
-    /// Return the address that the escrow_contract should route funds to for a
-    /// given driver and fleet.
+    /// Return the routing outcome for a driver/fleet payout lookup (Issue #229).
     ///
-    /// Returns the fleet's treasury if the driver is an active member of that
-    /// fleet, otherwise returns the driver's own address.
+    /// Returns one of three typed variants so callers can handle each case
+    /// explicitly:
+    ///
+    /// - `PayoutRouting::Treasury(addr)` — driver is an active member of an
+    ///   active fleet; `addr` is the fleet treasury and may be snapshotted.
+    /// - `PayoutRouting::Driver(addr)` — driver has no active fleet
+    ///   relationship (not invited, not active, or fleet deliberately
+    ///   deactivated); routing directly to the driver is intentional.
+    /// - `PayoutRouting::Unresolvable(driver)` — membership record is
+    ///   `Active` but the fleet profile is missing (storage failure / archival
+    ///   race).  Callers must NOT snapshot this as a payout address; they
+    ///   should wait for the profile to be restored or require an explicit
+    ///   fallback policy.
     ///
     /// Issue #126: this is a purely observational routing query and emits no
-    /// events. It used to publish `payout_routing_fallback` whenever an active
-    /// member's fleet was inactive or missing, so repeated simulations or
-    /// balance checks produced indistinguishable fallback events unrelated to
-    /// any real payout. The fallback event now belongs to the escrow payout
-    /// settlement path, which emits exactly one `payout_routing_fallback`
-    /// naming the escrow whenever it actually settles a fallback payout.
-    pub fn get_payout_address(env: Env, driver: Address, fleet_id: u64) -> Address {
+    /// events. Fallback events belong to the escrow payout settlement path.
+    pub fn get_payout_address(env: Env, driver: Address, fleet_id: u64) -> PayoutRouting {
         renew_contract_state(&env);
         let status: Option<DriverFleetStatus> = env
             .storage()
@@ -1659,17 +1692,19 @@ impl FleetManagementContract {
                     .persistent()
                     .get(&DataKey::Fleet(fleet_id));
                 match profile {
-                    Some(profile) if profile.active => profile.treasury,
-                    // An inactive fleet and a missing fleet profile both fall
-                    // back to the driver's own address. No event is emitted
-                    // here (Issue #126); the settlement path reports it.
-                    Some(_) | None => driver,
+                    Some(profile) if profile.active => PayoutRouting::Treasury(profile.treasury),
+                    // Fleet is intentionally deactivated — driver fallback is
+                    // a deliberate policy, not a lookup failure.
+                    Some(_) => PayoutRouting::Driver(driver),
+                    // Profile is entirely absent while membership says Active —
+                    // this is a lookup failure, not an intentional state.
+                    None => PayoutRouting::Unresolvable(driver),
                 }
             }
             Some(DriverFleetStatus::Pending)
             | Some(DriverFleetStatus::Removed)
             | Some(DriverFleetStatus::Expired)
-            | None => driver,
+            | None => PayoutRouting::Driver(driver),
         }
     }
 

@@ -137,7 +137,11 @@ export class IdentityReputationClient {
   }
 
   async decreaseReputation(params: IdentityReputationTypes.DecreaseReputationParams, options?: ContractInvokeOptions): Promise<void> {
-    await this.invoker.call('decrease_reputation', [address(params.caller), address(params.driver), u32(params.points)], options);
+    await this.invoker.call(
+      'decrease_reputation',
+      [address(params.caller), address(params.driver), u64(params.deliveryId), u32(params.points), u32(params.reason)],
+      options,
+    );
   }
 
   async awardReputation(params: IdentityReputationTypes.AwardReputationParams, options?: ContractInvokeOptions): Promise<void> {
